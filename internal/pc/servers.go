@@ -87,7 +87,9 @@ func (a *App) checkOutbound(ctx context.Context, outbound json.RawMessage) error
 		return err
 	}
 	if err := a.d.singCheck(ctx, bins.singBox, file); err != nil {
-		a.log.Debug("server dry run: sing-box rejected the config", "err", err)
+		// The error text is dropped: sing-box may quote the outbound, and a subscription's is untrusted
+		// content with credentials in it.
+		a.log.Debug("server dry run: sing-box rejected the config")
 		return err
 	}
 	return nil
@@ -135,6 +137,32 @@ type activation struct {
 	hadFile      bool
 	prevOutbound []byte
 	prevAddrs    []netip.Addr
+	// stored is the content of stored <id>.json files before the change (the
+	// active server's), written back by the rollback with Store.PutOutbound.
+	stored map[string][]byte
+	// update is set when a subscription refresh replaced the active server's
+	// settings (applyActiveUpdate): a rollback remembers them as rejected.
+	update *rejectedSettings
+}
+
+// rejectedSettings names settings of a server that a reload could not use.
+type rejectedSettings struct {
+	id   string
+	hash string
+}
+
+// saveStored keeps the stored outbound of id for the rollback; the first
+// saved content of an id wins (it is the last confirmed one).
+func (p *activation) saveStored(id string, data []byte) {
+	if id == "" || data == nil {
+		return
+	}
+	if p.stored == nil {
+		p.stored = map[string][]byte{}
+	}
+	if _, ok := p.stored[id]; !ok {
+		p.stored[id] = append([]byte(nil), data...)
+	}
 }
 
 // ActivateServer makes id the tunnel server: it runs the dry run, copies the
@@ -177,6 +205,13 @@ func (a *App) ActivateServer(ctx context.Context, id string) (reloaded bool, err
 	prev := &activation{prevActive: st.Active()}
 	prev.prevFile, err = os.ReadFile(a.tunnelPath())
 	prev.hadFile = err == nil
+	if prev.prevActive != "" {
+		// Equal to the stored file now; the rollback writes it back, which changes nothing
+		// unless a refresh replaced it in the meantime.
+		if ob, oerr := st.Outbound(prev.prevActive); oerr == nil {
+			prev.saveStored(prev.prevActive, ob)
+		}
+	}
 	if err := st.ExportTo(id, a.tunnelPath()); err != nil {
 		return false, err
 	}
@@ -185,6 +220,7 @@ func (a *App) ActivateServer(ctx context.Context, id string) (reloaded bool, err
 		return false, err
 	}
 	a.mu.Lock()
+	a.rejected = nil // a new activation forgets settings a reload rejected
 	prev.prevOutbound, prev.prevAddrs = a.outbounds.Tunnel, a.tunnelAddrs
 	a.outbounds.Tunnel, a.haveOutbounds = newOb, true
 	a.tunnelAddrs = nil // a host-name server is looked up again at the next connect
@@ -213,8 +249,12 @@ func (a *App) DeleteServer(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := st.Get(id); err != nil {
+	srv, err := st.Get(id)
+	if err != nil {
 		return err
+	}
+	if srv.Subscription != "" {
+		return st.Delete(id) // ErrSubscriptionManaged with its fixed sentence; nothing changes (decision 49)
 	}
 	if a.transitioning() {
 		return ErrBusy
@@ -279,6 +319,12 @@ func (a *App) clearPending() {
 func (a *App) rollbackActivation(p *activation) {
 	a.restoreTunnelFile(p)
 	if st, err := a.serverStore(); err == nil {
+		// The stored server files first, so the store and the tunnel file agree again.
+		for id, data := range p.stored {
+			if err := st.PutOutbound(id, data); err != nil && !errors.Is(err, servers.ErrNotFound) {
+				a.log.Error("could not restore the stored server settings", "err", err)
+			}
+		}
 		if err := st.SetActive(p.prevActive); err != nil {
 			a.log.Error("could not restore the active server mark", "err", err)
 		}
@@ -287,6 +333,13 @@ func (a *App) rollbackActivation(p *activation) {
 	a.outbounds.Tunnel = p.prevOutbound
 	a.tunnelAddrs = p.prevAddrs
 	a.pending = nil
+	if u := p.update; u != nil {
+		// A later refresh with the same settings skips them instead of restarting sing-box again.
+		if a.rejected == nil {
+			a.rejected = map[string]string{}
+		}
+		a.rejected[u.id] = u.hash
+	}
 	a.mu.Unlock()
 	a.log.Warn("the new tunnel server could not be used; the previous one is back")
 	msg := "The new server could not be used. The previous server is still in place."

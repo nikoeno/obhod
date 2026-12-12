@@ -43,12 +43,14 @@ The architecture rules (module shape, placement, import rules a-f, API.md header
     - `internal/pc/sites`: stores the user's per-site routing rules (domain + action) in a small private JSON file
     - `internal/pc/singbox`: generates and validates the sing-box config from a RouteTable
     - `internal/pc/status`: serves a local read-only status page with routes, network and VPS savings
+    - `internal/pc/subfetch`: fetches a subscription (a provider's server list) over HTTPS from the physical uplink, with address, redirect, size and time limits, and reads its metadata
   - `internal/router`: runs the checker on OpenWrt and keeps podkop's domain lists up to date
     - `internal/router/podkop`: renders podkop-format domain lists from a RouteTable and triggers a podkop reload
 - `lab`: runs end-to-end scenarios in Linux network namespaces with a fake TSPU
   - `lab/fakeasn`: serves fake public-IP echo and Cymru-style ASN answers for the lab
   - `lab/fakedns`: serves the lab's DoH and plain DNS with a static zone, poisoning and a query log
   - `lab/fakedpi`: emulates TSPU-like blocking on packets via NFQUEUE inside a lab namespace
+  - `lab/fakesub`: serves scripted fake subscription responses over TLS and logs what each request showed (source address, SNI, path, header names)
   - `lab/netns`: creates and tears down network namespaces, veth links and routes for the lab
 - `api/desktop`: the splitter app: command line in front of `internal/pc` (HTTP API gateway for the desktop UI, ADR 0004)
 
@@ -78,27 +80,48 @@ The architecture rules (module shape, placement, import rules a-f, API.md header
 | `internal/lib/route` | lib | internal/blockanalyzer, internal/lib/analyzer, internal/lib/analyzer/dialer, internal/lib/checker, internal/lib/checker/decide, internal/lib/checker/lib/model, internal/lib/checker/lists, internal/lib/checker/schedule, internal/pc, internal/pc/desync, internal/pc/monitor, internal/pc/sites, internal/pc/singbox, internal/pc/status, internal/router, internal/router/podkop, lab | – | planned |
 | `internal/lib/testca` | test-only | internal/lib/analyzer, internal/lib/faultserver, lab | – | planned |
 | `internal/lib/version` | lib | internal/blockanalyzer, internal/pc, internal/router | – | implemented |
-| `internal/pc` | child | api/desktop | internal/pc/singbox, internal/pc/desync, internal/pc/autodesync, internal/pc/procman, internal/pc/monitor, internal/pc/status, internal/pc/servers, internal/pc/sites, internal/pc/lib/clashapi | implemented |
+| `internal/pc` | child | api/desktop | internal/pc/singbox, internal/pc/desync, internal/pc/autodesync, internal/pc/procman, internal/pc/monitor, internal/pc/status, internal/pc/servers, internal/pc/sites, internal/pc/subfetch, internal/pc/lib/clashapi | implemented (subscriptions: task 09, 2026-11-08) |
 | `internal/pc/desync` | child | internal/pc | internal/pc/desync/winws, internal/pc/desync/nfqws | implemented |
 | `internal/pc/desync/nfqws` | child | internal/pc/desync | – | implemented |
 | `internal/pc/desync/winws` | child | internal/pc/desync | – | implemented |
 | `internal/pc/lib/clashapi` | lib | internal/pc, internal/pc/monitor, internal/pc/status | – | implemented |
 | `internal/pc/monitor` | child | internal/pc | – | implemented |
 | `internal/pc/procman` | child | internal/pc | – | implemented |
-| `internal/pc/servers` | child | internal/pc | – | implemented |
+| `internal/pc/servers` | child | internal/pc | – | implemented (`ParseList`, `socks://` and the subscription store: task 09, 2026-11-08) |
 | `internal/pc/sites` | child | internal/pc | – | implemented |
 | `internal/pc/autodesync` | child | internal/pc | – | implemented |
 | `internal/pc/singbox` | child | internal/pc | – | implemented |
 | `internal/pc/status` | child | internal/pc | – | implemented |
+| `internal/pc/subfetch` | child | internal/pc | – | implemented (task 09 M4) |
 | `internal/router` | app | cmd/splitter-router | internal/router/podkop | planned |
 | `internal/router/podkop` | child | internal/router | – | planned |
-| `lab` | lab | – (go test only) | lab/netns, lab/fakedpi, lab/fakeasn, lab/fakedns | implemented (lab/PLAN.md) |
+| `lab` | lab | – (go test only) | lab/netns, lab/fakedpi, lab/fakeasn, lab/fakedns, lab/fakesub | implemented (lab/PLAN.md) |
 | `lab/fakeasn` | lab | lab | – | implemented (lab L3) |
 | `lab/fakedns` | lab | lab | – | implemented (lab L3) |
 | `lab/fakedpi` | lab | lab | – | implemented (lab L4a, L4b) |
+| `lab/fakesub` | lab | lab | – | implemented (task 09 M8) |
 | `lab/netns` | lab | lab | – | implemented (lab L1) |
 
-## 5. Binaries
+## 5. Data flow: subscriptions (implemented 2026-11-08)
+
+Built by `docs/tasks/09-happ-subscriptions.md` (approved 2026-11-07; contracts M1, code M2-M8, all 2026-11-08). The new module is `internal/pc/subfetch`, a child of `internal/pc`; nothing else changes place.
+
+```
+UI paste → Rust client → api/desktop (POST /subscriptions, 202) → internal/pc
+                                       ├─ subfetch.Fetch: HTTPS from the physical uplink, names via DoH   (network; no lock; no sibling import)
+                                       ├─ servers.ParseList: body → servers + counts                      (pure)
+                                       ├─ dry run (singbox.Generate + sing-box check): new or changed only (no lock)
+                                       └─ servers.Store.ApplySubscription                                 (atomic; a.op held)
+                                            └─ active server's settings changed → applyActiveUpdate → reload path, with rollback
+                                       → EventSubscription → api/desktop SSE `subscription` → UI refetches /subscriptions and /servers
+```
+
+- `internal/pc` wires `subfetch` with the checker's uplink-following direct dialer and the analyzer's DoH resolver (interfaces defined in `subfetch`), so a fetch never enters the TUN or FakeIP, connected or not.
+- The subscription URL is stored only in `Paths.Secrets/servers/subscriptions.json` (0600) and is never logged, returned or put in an event.
+- A refresh loop in `internal/pc` (on `clock.Clock`, under `App.Run`) fetches one subscription at a time on the provider's interval, with jitter and backoff.
+- The lab has a fake provider, `lab/fakesub`, and `TestSubscription` (23 report rows) proves the route of every fetch.
+
+## 6. Binaries
 
 | Binary | App module |
 |---|---|

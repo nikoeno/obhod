@@ -33,6 +33,15 @@ type engine interface {
 	DeleteServer(ctx context.Context, id string) error
 	TestServer(ctx context.Context, id, input string) (protocol string, err error)
 
+	// Subscriptions (docs/tasks/09-happ-subscriptions.md M6, decisions 45-53). The
+	// gateway reaches the types through pc.Subscription; pc checks the URL, stores
+	// it and runs the refreshes. No method returns the URL.
+	Subscriptions() ([]pc.Subscription, error)
+	AddSubscription(ctx context.Context, rawURL, name string, autoUpdate bool) (pc.Subscription, error)
+	EditSubscription(id string, name *string, autoUpdate *bool) (pc.Subscription, error)
+	RefreshSubscription(id string) (pc.Subscription, error)
+	DeleteSubscription(ctx context.Context, id string) error
+
 	// Per-site rules (user-approved 2026-11-01). The gateway reaches the rule type
 	// only through the pc.SiteRule alias; pc validates, stores and applies.
 	Sites() ([]pc.SiteRule, error)

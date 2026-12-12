@@ -387,6 +387,65 @@ func TestShutdownEndsARunningSearch(t *testing.T) {
 	}
 }
 
+// The paths that disconnect with the op lock already held (sing-box lost, a failed connect) wait as well.
+func TestDisconnectUnderTheLockWaitsForTheSearch(t *testing.T) {
+	ah := newAutoHarness(t, discordTable(t), autoCfg(nil))
+	entered := make(chan struct{})
+	var once sync.Once
+	// The probe needs a moment to notice its context, as a real one does.
+	ah.d.trialProbe = func(ctx context.Context, d []string) (map[string]bool, error) {
+		once.Do(func() { close(entered) })
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return nil, ctx.Err()
+	}
+	ah.start()
+	ah.waitRunning()
+	<-entered
+	ctx := context.Background()
+	if err := ah.app.op.Lock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer ah.app.op.Unlock()
+	if err := ah.app.disconnectLocked(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ah.app.Desync().Searching {
+		t.Fatal("disconnectLocked returned while the search was still running")
+	}
+}
+
+// A search waiting for the op lock must not hold up a disconnect that holds it.
+func TestDisconnectUnderTheLockDoesNotDeadlockWithASearchWaitingForIt(t *testing.T) {
+	ah := newAutoHarness(t, discordTable(t), autoCfg(func(c *Config) { c.DesyncAuto.MaxPresets = 2 }))
+	ctx := context.Background()
+	locked := make(chan struct{})
+	// The first probe takes the lock, so the search's next step (apply the second preset) waits for it.
+	ah.hook = func(n int, preset string) error {
+		if n == 1 {
+			if err := ah.app.op.Lock(ctx); err != nil {
+				return err
+			}
+			close(locked)
+		}
+		return nil
+	}
+	ah.start()
+	ah.waitRunning()
+	<-locked
+	defer ah.app.op.Unlock()
+	start := time.Now()
+	if err := ah.app.disconnectLocked(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took >= stepTimeout {
+		t.Fatalf("disconnectLocked ran into its timeout (%v): the search could not end", took)
+	}
+	if ah.app.Desync().Searching {
+		t.Fatal("disconnectLocked returned while the search was still running")
+	}
+}
+
 func TestSearchCapsAndPolitenessWithFakeClock(t *testing.T) {
 	ah := newAutoHarness(t, discordTable(t), autoCfg(func(c *Config) {
 		c.DesyncAuto.MaxPresets = 4

@@ -121,15 +121,39 @@ func findUplink(ctx context.Context) (Interface, error) {
 			}
 		}
 	}
-	for _, ifc := range all {
+	return pickFallback(ctx, all, fillDetails)
+}
+
+// pickFallback chooses the uplink when the kernel's choice is a TUN: among the physical interfaces with a
+// usable IPv4 address, the first one that has a default gateway (an internal Hyper-V/WSL switch or an idle
+// adapter has none), else the first candidate.
+func pickFallback(ctx context.Context, all []Interface, details func(context.Context, *Interface)) (Interface, error) {
+	var first *Interface
+	for i := range all {
+		ifc := all[i]
 		if ifc.Virtual {
 			continue
 		}
+		ok := false
 		for _, p := range ifc.Addrs {
 			if p.Addr().Is4() && !p.Addr().IsLinkLocalUnicast() {
-				return ifc, nil
+				ok = true
+				break
 			}
 		}
+		if !ok {
+			continue
+		}
+		details(ctx, &ifc)
+		if ifc.Gateway.IsValid() {
+			return ifc, nil
+		}
+		if first == nil {
+			first = &ifc
+		}
+	}
+	if first != nil {
+		return *first, nil
 	}
 	return Interface{}, ErrNoUplink
 }

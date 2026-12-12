@@ -1,0 +1,15 @@
+{
+  "protocol": "socks",
+  "host": "192.0.2.10",
+  "port": 1080,
+  "engine": "singbox",
+  "name": "SOCKS v2rayN",
+  "outbound": {
+    "password": "fake-password-1",
+    "server": "192.0.2.10",
+    "server_port": 1080,
+    "type": "socks",
+    "username": "fake-user",
+    "version": "5"
+  }
+}

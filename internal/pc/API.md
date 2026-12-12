@@ -7,10 +7,10 @@
 | Binary | – |
 | Purpose | composes the desktop engine: checker, sing-box, desync engine, monitor and status page |
 | Consumers | api/desktop |
-| Children | internal/pc/singbox, internal/pc/desync, internal/pc/autodesync, internal/pc/procman, internal/pc/monitor, internal/pc/status, internal/pc/servers, internal/pc/sites, internal/pc/lib/clashapi |
+| Children | internal/pc/singbox, internal/pc/desync, internal/pc/autodesync, internal/pc/procman, internal/pc/monitor, internal/pc/status, internal/pc/servers, internal/pc/sites, internal/pc/subfetch, internal/pc/lib/clashapi |
 | Uses libs | internal/lib/checker, internal/lib/analyzer, internal/lib/route, internal/lib/paths, internal/lib/clock, internal/lib/version, internal/lib/netif, internal/lib/proc |
 | Build tags | – |
-| Status | implemented (the control API for the UI lives in api/desktop; the exports it needs are below, including server management, ADR 0004 milestone 4) |
+| Status | implemented (the control API for the UI lives in api/desktop; the exports it needs are below, including server management, ADR 0004 milestone 4); subscriptions (the child `internal/pc/subfetch`, the refresh pipeline and loop, `subscriptions:` config, `EventSubscription`): implemented 2026-11-08 (`docs/tasks/09-happ-subscriptions.md` M5, see "Subscriptions"; the HTTP side in api/desktop is M6, the UI M7 and the lab M8, all implemented 2026-11-08) |
 
 ## Responsibility
 
@@ -33,6 +33,7 @@ type Config struct {
     Monitor  monitor.Config
     Status   status.Config
     Log      LogConfig
+    Subscriptions SubscriptionsConfig // subscriptions: refresh timing (see "Subscriptions")
 }
 
 type LogConfig struct {
@@ -111,13 +112,14 @@ func (r *LogRing) Lines() []string
 
 // Events. The channel has a buffer of 64; a subscriber that falls behind is dropped and its channel closed.
 func (a *App) Subscribe() (<-chan Event, func()) // the func unsubscribes (and closes the channel); never blocks the app
-type EventKind string // EventState "state" | EventRoutes "routes" | EventCheck "check" | EventTraffic "traffic" | EventDesync "desync" (2026-11-01)
+type EventKind string // EventState "state" | EventRoutes "routes" | EventCheck "check" | EventTraffic "traffic" | EventDesync "desync" (2026-11-01) | EventSubscription "subscription" (2026-11-08)
 type Event struct {
-    Kind    EventKind
-    Changes []status.Change // routes
-    Check   CheckEvent      // check
-    Traffic TrafficTick     // traffic
-    Desync  DesyncEvent     // desync
+    Kind         EventKind
+    Changes      []status.Change   // routes
+    Check        CheckEvent        // check
+    Traffic      TrafficTick       // traffic
+    Desync       DesyncEvent       // desync
+    Subscription SubscriptionEvent // subscription
 }
 type CheckEvent struct {
     Running bool
@@ -162,7 +164,8 @@ var ErrProgramMissing error // SetDesync: a named preset's payload file is missi
 
 // Server management (ADR 0004 milestone 4; the logic is in internal/pc/servers, the HTTP side in api/desktop).
 // The gateway reaches the servers types only through this alias.
-type Server = servers.Server // ID, Name, Protocol, Host, Port, Engine, AddedAt, Active; never a secret
+// It also carries Subscription (owning id, "" for manual) and Stale; see "Subscriptions".
+type Server = servers.Server // ID, Name, Protocol, Host, Port, Engine, AddedAt, Active, Subscription, Stale; never a secret
 
 // Servers lists the stored servers, oldest first, never nil. Reads and TestServer do not wait for the lock below.
 func (a *App) Servers() ([]Server, error)
@@ -184,6 +187,7 @@ func (a *App) ActivateServer(ctx context.Context, id string) (reloaded bool, err
 
 // DeleteServer removes a server. The active one: allowed while disconnected (the tunnel file is removed and
 // the next Connect runs in degraded mode), ErrBusy while connected. ErrBusy during a connect or disconnect.
+// A subscription's server is ErrSubscriptionManaged (decision 49), checked first.
 func (a *App) DeleteServer(ctx context.Context, id string) error
 
 // TestServer is offline: parse (input) or load (id) plus the same dry run, no connection. The protocol is
@@ -201,6 +205,68 @@ var (
     ErrServerNotFound      error
     ErrInputTooLarge       error // input over 32 KiB
     ErrBusy                error // connecting or disconnecting, or deleting the active server while connected
+)
+
+// Subscriptions (docs/tasks/09-happ-subscriptions.md M5, implemented 2026-11-08; the parsing and
+// storage are in internal/pc/servers, the fetch in internal/pc/subfetch, the HTTP side in api/desktop).
+type SubscriptionsConfig struct { // YAML keys are the snake_case names; zero fields take the defaults
+    DefaultInterval time.Duration    // used when the provider sends no profile-update-interval. Default 24h
+    MinInterval     time.Duration    // lower clamp of the interval and first backoff step. Default 1h
+    FetchTimeout    time.Duration    // one whole fetch (subfetch Options.Timeout). Default 30s
+    StartupDelay    [2]time.Duration // [min, max] random delay of the first scheduled fetch after start. Default [1m, 5m]
+}
+func DefaultSubscriptionsConfig() SubscriptionsConfig            // the defaults above (also in DefaultConfig)
+func (c SubscriptionsConfig) WithDefaults() SubscriptionsConfig  // fills the zero fields
+func (c SubscriptionsConfig) Validate() error                    // the bounds of "Config" below, after WithDefaults
+const (SubscriptionIdle = "idle"; SubscriptionUpdating = "updating")
+
+// Subscription is what the gateway returns. It never has the URL.
+type Subscription struct {
+    ID, Name, Host string        // Host: the URL's host name only (decision 17: returned, hidden by the UI)
+    AddedAt        time.Time
+    State          string        // SubscriptionIdle "idle" | SubscriptionUpdating "updating" (a fetch runs or is queued)
+    AutoUpdate     bool
+    IntervalHours  int           // the effective interval after clamping
+    LastAttemptAt  time.Time     // zero = never
+    LastSuccessAt  time.Time     // zero = never
+    NextUpdateAt   time.Time     // zero when AutoUpdate is false
+    LastError      string        // "" or a code: network | tls | http_status | too_large | blocked_address | encrypted | format | empty | no_usable
+    Usage          *SubscriptionUsage // nil when the provider sent none
+    Counts         SubscriptionCounts
+}
+type SubscriptionUsage struct { Upload, Download, Total int64; Expire time.Time } // Total 0 = unlimited; zero Expire = none
+type SubscriptionCounts struct { Servers, SkippedUnsupported, SkippedInvalid, SkippedDuplicate, Truncated, Ignored int }
+
+// SubscriptionEvent carries the id, the state, the result code and counts only: never a name, host or URL (decision 42's rule).
+type SubscriptionEvent struct {
+    ID     string
+    State  string             // "updating" | "idle"
+    Result string             // with State "idle": "ok" or a LastError code, "" for an interrupted refresh (below); "" with "updating"
+    Counts SubscriptionCounts // with Result "ok"
+}
+
+func (a *App) Subscriptions() ([]Subscription, error) // oldest first, never nil; lock-free read
+// AddSubscription checks the URL (subfetch.CheckURL), stores it with no servers and queues the first
+// fetch; it returns at once with State "updating". name "" takes profile-title later; autoUpdate defaults
+// to true in the gateway (decision 48). Does not take the op lock.
+func (a *App) AddSubscription(ctx context.Context, rawURL, name string, autoUpdate bool) (Subscription, error)
+func (a *App) EditSubscription(id string, name *string, autoUpdate *bool) (Subscription, error) // nil = unchanged
+// RefreshSubscription queues a fetch now (ignores the backoff); returns at once with State "updating".
+// ErrSubscriptionBusy when this subscription is already updating.
+func (a *App) RefreshSubscription(id string) (Subscription, error)
+// DeleteSubscription removes it and all its servers, cancelling a refresh in flight (its result is
+// discarded). ErrBusy while connecting or disconnecting, or when one of its servers is active while
+// connected; disconnected, an active one is removed like DeleteServer does (degraded mode at the next Connect).
+func (a *App) DeleteSubscription(ctx context.Context, id string) error
+
+var (
+    ErrSubscriptionNotFound  error
+    ErrSubscriptionBusy      error // RefreshSubscription while that subscription is updating
+    ErrSubscriptionEncrypted error // a happ://crypt* link, as a subscription URL or in AddServer (fixed sentence asking for the plain URL)
+    ErrSubscriptionManaged   error // DeleteServer on a subscription's server (decision 49)
+    ErrSubscriptionLimit     error // 5 subscriptions stored (decision 47)
+    // Reused: ErrInvalidInput (not https, user info, over 2 KiB, a blocked IP literal, bad name),
+    // ErrDuplicate (the same URL is stored already).
 )
 
 // Per-site rules (user-approved 2026-11-01; the logic is in internal/pc/sites, the HTTP side in api/desktop).
@@ -324,7 +390,7 @@ Decided 2026-11-01 (stage 2 of 3). The search itself (the loop, budget, scoring,
 
 **Reuse.** On a later connect on the same network the stored preset is the engine's preset from the first plan on; no search runs unless a candidate is `pending`. Then the search tries the stored preset first (usually one trial).
 
-**Serialisation.** A search takes the op lock only per step (apply a preset), never while probing, so a reload or a disconnect is never blocked for the length of a measurement. `dsMu` guards the search state and is a leaf lock. `Disconnect` ends a running search before it takes the op lock (the search may be waiting for it); the shutdown path goes through `Disconnect`.
+**Serialisation.** A search takes the op lock only per step (apply a preset), never while probing, so a reload or a disconnect is never blocked for the length of a measurement. `dsMu` guards the search state; under it only `mu` may be taken (to read the state when a search starts), and it is never taken while `mu` is held. **When `Disconnect` returns, no search is running and `Desync().Searching` is false, and the same holds when `Run` returns** (the shutdown path goes through `Disconnect`). `Disconnect` cancels the search before it takes the op lock, so a search that holds the lock for a step lets go early; under the lock it moves the state to `disconnecting`, which refuses new searches, and waits for the one that runs (a search that was started by the reload after the first cancel included). The same applies when the app disconnects because sing-box was lost, and when a `Connect` fails. Waiting with the op lock held cannot deadlock: under it a search waits only for the lock, and that wait ends with the search's context. A successful search start therefore always precedes the `disconnecting` state. The wait is bounded by 15 s and by the caller's context: only a probe that ignores its context, or a caller that gives up first, can leave a search running after `Disconnect` returns; a warning is logged and the search ends when its probe returns.
 
 **Known limits.** No real engine was run (rules forbid it): the settle time, the hostlist restart and the probe through a working preset are unverified. The checker probes a desync site on `direct`, through the running engine, so it can see `OK` and move the site to `direct` by its hysteresis (checker `DESIGN.md`). The record is per network id; on a `local:` id (Windows, no echo endpoint) it is per adapter and gateway.
 
@@ -334,11 +400,72 @@ The app keeps `nfqws2` as root: its renderer always passes `--uid=0:0`, so the e
 
 Evidence (lab, real kernel): started as root with the default drop, nfqws2 logged `Running as UID=2147483647 GID=2147483647`, then `file_open_test: Permission denied` and `cannot access hostlist file '<absolute path of run/hostlist.txt>'`, exit 1 (crash loop). nfqws2 resolves `--hostlist` to an absolute path and, after the drop, needs search (x) on every ancestor directory of it (and re-checks the file at runtime). A readable hostlist would therefore need every ancestor of `Paths.Run` world-searchable, including directories the app does not own (a home directory when `paths.root` points there), which is rejected. A hostlist subdirectory with 0755/0644 was tried and does not help.
 
+### Subscriptions
+
+Status: **implemented** 2026-11-08 (M5; the HTTP side, M6 in api/desktop, too). Contract of `docs/tasks/09-happ-subscriptions.md` M1 (2026-11-08), approved with decisions 45-53 in `api/desktop/API.md`; the code is M5. The parsing and the store are `internal/pc/servers` (`ParseList`, `ApplySubscription`, its "Subscriptions" section), the fetch is the new child `internal/pc/subfetch`, the HTTP side is `api/desktop`. This module wires them; it holds no parsing or matching logic of its own.
+
+**Wiring.** `New` (through `realDeps`) builds one `subfetch.Fetcher` with the checker's uplink-following direct dialer (`lazyDirect`, the same instance the checker uses), the DoH resolver built on it (`analyzer.NewDoHResolver(Config.Analyzer, lazyDirect)`), `UserAgent` `obhod/<version>` (`version.Version`, decision 45) and `Timeout` = `subscriptions.fetch_timeout`. So a fetch leaves from the physical uplink with DoH, whether connected or not, and never enters the TUN or FakeIP (decision 46). No tunnel fallback in v1.
+
+**The refresh pipeline.** One refresh of one subscription, in this order:
+
+1. Read the URL (`Store.SubscriptionURL`) and send a `subscription` event with state `updating`.
+2. `Fetcher.Fetch` (no lock held).
+3. `servers.ParseList(body)` (no lock), then merge the metadata: `resp.Meta.Merge(subfetch.ParseMeta(list.Meta))`.
+4. `Store.Changed`, then the dry run (`singbox.Generate` with the candidate as the tunnel outbound, plus `sing-box check`, as `AddServer` does) for new or changed servers only, **with no lock held**. A dry-run failure counts as `SkippedInvalid`.
+5. Zero usable servers left: the refresh fails with `no_usable` (or `empty` when the body had no line, `format` from `ErrFormat`, `too_large` from `ErrTooLarge`).
+6. Take `a.op` (waiting honours the refresh's context), call `Store.ApplySubscription`, and if `ApplyResult.ActiveChanged`, call `applyActiveUpdate` under the same lock. Release `a.op`.
+7. Send a `subscription` event with state `idle` and result `ok` (or the failure code). A failure is recorded with `Store.RecordAttempt` (time and code only).
+
+The six rules every part keeps:
+
+1. **A failed refresh changes nothing.** A network error, a bad format or zero usable servers leaves the stored servers, the tunnel file and the running sing-box untouched; only `lastAttemptAt` and `lastError` of that subscription change.
+2. **A refresh never activates a server and never changes which one is active.** The active server is kept (marked `stale` if it is gone, decision 50).
+3. **An unchanged refresh does not restart sing-box.** Only `ActiveChanged` reaches the reload path; adding or removing inactive servers touches no process and no tunnel file.
+4. **The subscription URL is a secret.** It exists only in the request and in `subscriptions.json` (0600). It is never logged (not even at debug), returned, put in an event or included in an error. Log lines name the subscription by id and counts only.
+5. **Response content is untrusted.** Each link goes through the existing parsers, and each new or changed server goes through the dry run before it is stored.
+6. **The network wait holds no lock.** `a.op` is held only to commit (step 6), so a slow provider never blocks `Connect`, `Disconnect`, a reload or a server call. `Subscriptions` reads without it.
+
+**`applyActiveUpdate`.** Called under `a.op` when a refresh replaced the active server's stored outbound. It uses the same path as `ActivateServer` for an id that is already active, minus the early return: it records an `activation` (below), exports the new outbound to the tunnel file, replaces the cached outbound and forgets the resolved addresses of a host-name server when the host name changed (the same host keeps them, so the desync plan is not refused for an unchanged server address; fixed by the implementation). Connected: it sets `a.pending` and kicks the reload loop (`a.kick`), so sing-box restarts once through the normal path (check first, the 30 s gap applies, rollback on failure with `connect_failed` and the existing sentence "The new server could not be used. The previous server is still in place.", so the UI needs no new mapping). Disconnected: only the tunnel file and the cache change; no process is started. Connecting or disconnecting: the refresh waits for `a.op` like any other caller, so this case does not arise.
+
+**Rollback fix (applies to `ActivateServer` too).** Today `rollbackActivation` restores the tunnel file, the cached outbound and the active mark, but not the stored `<id>.json`. With a refresh that replaced the active server's file, a failed reload would leave the store and the tunnel file disagreeing. So the `activation` record also saves the stored `<id>.json` content of the active server before the change, and `rollbackActivation` writes it back with `Store.PutOutbound`. For a plain `ActivateServer` the saved content is the previously active server's stored file, which equals it, so writing it back changes nothing.
+
+**Rejected settings are remembered** (agent decision 2026-11-08, replacing "each later refresh retries"). When the reload of a refresh's update fails and rolls back, the app remembers a hash (SHA-256 of the outbound as the store compares it) of the rejected settings for that server id, in memory only. A later refresh that brings the same settings for the active server puts the stored settings in their place before `Store.Changed`, so the server counts as unchanged: no dry run, no tunnel file change, no reload (rule 3), and an info line says so. Settings that differ from the remembered ones are a new attempt (and replace the memory if they fail too); `ActivateServer` (a new activation) and the removal of the server clear it. The memory does not survive a restart of the app: the first refresh after a restart tries the settings once more.
+
+**The refresh loop.** One goroutine started by `Run` under its context, on the app's `clock.Clock`; it ends with `Run` and leaves no goroutine behind.
+
+- **One fetch at a time** across all subscriptions. A refresh asked for while another runs is queued (its state is already `updating`); queued refreshes run in the order asked. `RefreshSubscription` of a subscription that is running or queued is `ErrSubscriptionBusy`.
+- **Interval.** `profile-update-interval` (hours) when the provider sends it, else `default_interval`; clamped to [`min_interval`, 168 h]. With defaults that is 1-168 hours, default 24. The next fetch is `lastAttemptAt` + interval ± 10% jitter (uniform).
+- **Backoff.** After a failure the next scheduled fetch is `min_interval` × 2^(failures-1), capped at `default_interval` (with defaults 1 h, 2 h, 4 h ... 24 h), with the same ±10% jitter; a success resets it. A manual refresh ignores the backoff and does not reset it unless it succeeds.
+- **Start.** `nextUpdateAt` is computed from the stored times; anything already due waits a random delay in `startup_delay` (default 1-5 minutes) after `Run` starts. Due subscriptions are then fetched one by one.
+- `autoUpdate: false` never fetches by itself (`nextUpdateAt` is zero); manual refresh still works. `AddSubscription` always fetches once at once, whatever `autoUpdate` says.
+- A refresh's context is a child of `Run`'s; `DeleteSubscription` cancels the refresh of that subscription, and an `ApplySubscription` that finds the subscription gone (`ErrNotFound`) discards the result.
+- **An interrupted refresh records nothing** (fixed by the implementation): when the refresh's context ends (a delete, the end of `Run`; `subfetch.CodeOf` returns `""`), and when `ApplySubscription` fails on the local disk, nothing is stored (`lastAttemptAt` and `lastError` stay), it does not count as a failure and the backoff does not advance; the next automatic fetch is planned from the attempt's time with the current backoff state. The idle event then has `Result ""` (no event when the subscription was deleted). The disk failure is logged with the store's error (never the URL).
+- At start the number of earlier failures is not known (it is not stored): a stored `lastError` counts as one failure, so the first backoff step applies. A cross-owner duplicate is found by `ApplySubscription`, so a response whose every server belongs to a manual server or another subscription succeeds with `servers` 0 and the duplicates counted (not `no_usable`). `EditSubscription` that turns `autoUpdate` on plans the next fetch from `lastAttemptAt` (at once when that is past); turning it off clears `nextUpdateAt` (a refresh already queued still runs).
+- The loop has its own clock and jitter source in the tests (`deps.subClk`, `deps.rand`); in production both are the app's clock and `math/rand/v2`.
+
+**Events.** `EventSubscription` is sent when a refresh is queued or starts (`updating`) and when it ends (`idle`, result `ok` or the code). It carries the id, the state, the result and the counts only, never a name, host or URL. The servers list has no event of its own (as before); the client refetches `GET /servers` and `GET /subscriptions` on an `idle` event. A refresh that changed the active server's settings while connected also produces the usual `state` events of the reload.
+
+**Server calls.** `DeleteServer` of a subscription's server is `ErrSubscriptionManaged` (decision 49). `AddServer` with a `happ://crypt*` link is `ErrSubscriptionEncrypted`. The dry run (`checkOutbound`, also used by `AddServer`) no longer logs sing-box's error text, only that the check failed: sing-box may quote the outbound, and a subscription's is untrusted content with credentials in it.
+
+**Errors of the subscription calls.** `ErrSubscriptionNotFound`, `ErrSubscriptionBusy`, a URL refused by `subfetch.CheckURL` (`ErrInvalidInput`) and a `happ://crypt*` URL (`ErrSubscriptionEncrypted`) are `pc` errors with a fixed `UserMessage()` sentence that never quotes the URL; `ErrSubscriptionEncrypted`, `ErrSubscriptionManaged` and `ErrSubscriptionLimit` are the `servers` kinds (`ErrEncrypted`, `ErrManaged`, `ErrSubscriptionLimit`), so `errors.Is` matches both the store's and this module's errors. `ActivateServer` is unchanged: a subscription's server (stale or not) is activated like a manual one. A stale server that stops being active is removed at the next refresh of its subscription, never at the switch.
+
 ## Config
 
 `app.yaml` is decoded over `DefaultConfig` (`KnownFields`: an unknown key is an error); durations are strings such as `5s`. The sections use the snake_case keys from the children's struct tags; the checker's sections have no tags, so their keys are the lowercase Go field names (`checker.schedule.failthreshold`). Differences from the first draft of this contract: `Paths` is `PathsConfig{Root}`, and `Secrets` is new.
 
 Rules checked by `Validate`: the secret and log file names are plain names (no path), `checker.netwatch.salt` must not be set (the app generates it into `Paths.Data/netwatch.salt`), `checker.unknowndefault` must be empty or `tunnel` (the sing-box final route is `tunnel`, see G6), `status.listen` must be loopback, the log level and sizes are valid. `singbox.clash_api` must be loopback (checked when the config is generated). Relative list paths in `checker.lists` are resolved against the directory of `app.yaml`. A clash secret cannot be configured. Secrets are never in `app.yaml`; they're referenced by file name inside `Paths.Secrets`.
+
+`subscriptions:` (task 09 M5, implemented 2026-11-08):
+
+```yaml
+subscriptions:
+  default_interval: 24h  # when the provider sends no profile-update-interval
+  min_interval: 1h       # lower clamp of every interval, first backoff step
+  fetch_timeout: 30s     # one whole fetch, redirects and body included
+  startup_delay: [1m, 5m] # random delay before the first scheduled fetch after start
+```
+
+`Validate` requires `0 < min_interval <= default_interval <= 168h`, `1s <= fetch_timeout <= 2m`, and `0 <= startup_delay[0] <= startup_delay[1] <= 1h`. The upper clamp of an interval (168 h) is fixed, not configurable. The lab shortens these values in its test config (`SplitterOptions.AppYAML`), never in code. The default `app.yaml` written at the first start does not write this block (built-in defaults apply).
 
 The Clash API secret is internal: the app generates a random one (`crypto/rand`) at every start, puts it into the generated sing-box config (0600, in `Paths.Run`) and hands it to its own Clash API client. It is not configurable and never logged.
 
@@ -354,10 +481,12 @@ Linux with desync domains: `run` lists the `inet splitter` nftables table read-o
 
 Wiring test with fakes for all children and libs; config loading golden tests. `desyncauto_test.go` (2026-11-01): the search against a fake engine (`fakeProcs`), a scripted probe and a fake clock whose `Sleep` advances time: first preset fixes nothing, second fixes everything (chosen, stored, reused on reconnect without a search, trial hostlist = the failing sites); nothing fixed (default kept, tunnel/degraded, no immediate re-search); failed site retried after its TTL; a named preset never searches; cancellation by disconnect and by shutdown (nothing stored, trial cleared); the preset cap and the settle and pause bounds on the fake clock; the probe config caps (concurrency <= 2); a reload in the middle of a trial keeps it; a skipped preset (missing payload) does not count; live failures re-search with the stored preset first; the explicit search preconditions; `SetDesync` (validation, storage, switch, missing files = program_missing); the effective table; the priority list. **Not covered:** a real `winws2`/`nfqws2`, a real probe through a mangled path, real timing.
 
+Subscriptions (M5, `subscriptions_test.go`, `config_test.go`), with the existing fakes (`app_test.go`, fake clock, fake store dir) and a fake fetcher: each of the six rules (a failure changes nothing; no activation; an unchanged refresh does not kick a reload); `a.op` is free during a blocked fetch, so `Connect` proceeds; the active server's settings changed while connected give one reload, and a failed reload rolls back the tunnel file, the active mark, the cached outbound and the stored server file; the same change while disconnected updates the tunnel file and starts no process; a delete during a refresh discards the result; the loop on a fake clock (clamping, jitter range, backoff and reset, `autoUpdate: false` never fetches, the startup delay, stop on context cancel, no goroutine left); config validation in `config_test.go`; and all of it with debug logging captured, asserting that no URL or credential marker appears.
+
 ## Out of scope
 
 Any logic that belongs in a child or lib.
 
 ## Bootstrap
 
-Done: M0 (skeleton), M9 (config and CLI), M10 (App wiring and lifecycle). M12 (control API for the desktop UI) and ADR 0004 milestone 4 (server management, `servers` child) are done. Smoke checklist: `SMOKE.md`.
+Done: M0 (skeleton), M9 (config and CLI), M10 (App wiring and lifecycle). M12 (control API for the desktop UI) and ADR 0004 milestone 4 (server management, `servers` child) are done. Smoke checklist: `SMOKE.md`. Subscriptions (`docs/tasks/09-happ-subscriptions.md`): contract M1, code M5, the HTTP side M6, the UI M7 and the lab M8 done 2026-11-08; docs and release M9 done; the manual steps are in `SMOKE.md`.

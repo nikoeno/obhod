@@ -16,6 +16,16 @@ var (
 	ErrNotFound = errors.New("servers: server not found")
 	// ErrTooLarge: the input is longer than MaxInputBytes.
 	ErrTooLarge = errors.New("servers: input too large")
+	// ErrEncrypted: a happ://crypt* link; the user must ask for the plain subscription URL.
+	ErrEncrypted = errors.New("servers: encrypted link")
+	// ErrFormat: a subscription body that is not a share-link list.
+	ErrFormat = errors.New("servers: not a share-link list")
+	// ErrEmpty: a subscription body with nothing in it.
+	ErrEmpty = errors.New("servers: empty list")
+	// ErrManaged: the server belongs to a subscription and is removed with it.
+	ErrManaged = errors.New("servers: server managed by a subscription")
+	// ErrSubscriptionLimit: the store already holds MaxSubscriptions subscriptions.
+	ErrSubscriptionLimit = errors.New("servers: too many subscriptions")
 )
 
 // Error is a failure whose message is safe to show to the user: a fixed

@@ -1,0 +1,13 @@
+{
+  "protocol": "socks",
+  "host": "2001:db8::11",
+  "port": 1080,
+  "engine": "singbox",
+  "name": "",
+  "outbound": {
+    "server": "2001:db8::11",
+    "server_port": 1080,
+    "type": "socks",
+    "version": "5"
+  }
+}

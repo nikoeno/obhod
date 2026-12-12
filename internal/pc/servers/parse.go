@@ -25,6 +25,7 @@ const (
 // The sing-box outbound types the app can manage.
 var supportedTypes = map[string]bool{
 	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "hysteria2": true, "tuic": true,
+	"socks": true,
 }
 
 // forbiddenKeys could take the tunnel's own traffic around the app's routing
@@ -45,7 +46,7 @@ type Parsed struct {
 	Name     string // suggested by the link's fragment; "" when it has none
 }
 
-// Parse turns a share link (vless, trojan, ss, hy2/hysteria2, vmess, tuic) or
+// Parse turns a share link (vless, trojan, ss, hy2/hysteria2, vmess, tuic, socks) or
 // one raw sing-box outbound JSON object into a Parsed. It is pure: no file, no
 // network, no process. Its errors are *Error values with fixed sentences that
 // never contain a value from the input.
@@ -71,6 +72,9 @@ func Parse(input string) (Parsed, error) {
 	if i <= 0 {
 		return Parsed{}, invalid("This is not a server link or a JSON object.")
 	}
+	if len(s) >= len(happCrypt) && strings.EqualFold(s[:len(happCrypt)], happCrypt) {
+		return Parsed{}, newError(ErrEncrypted, "This is an encrypted Happ link. Ask your provider for the plain subscription URL.")
+	}
 	var p Parsed
 	var err *Error
 	switch scheme := strings.ToLower(s[:i]); scheme {
@@ -86,6 +90,8 @@ func Parse(input string) (Parsed, error) {
 		p, err = parseVMess(s)
 	case "tuic":
 		p, err = parseTUIC(s)
+	case "socks", "socks5":
+		p, err = parseSocks(s)
 	default:
 		return Parsed{}, unsupported("This kind of link is not supported.")
 	}
@@ -115,6 +121,11 @@ func finish(obj map[string]any, name string) (Parsed, *Error) {
 	}
 	if msg := credentialProblem(typ, obj); msg != "" {
 		return Parsed{}, invalid(msg)
+	}
+	if typ == "socks" {
+		if v, present := obj["version"]; present && v != "5" {
+			return Parsed{}, unsupported("Only SOCKS version 5 is supported.")
+		}
 	}
 	if tls, ok := obj["tls"].(map[string]any); ok {
 		if r, ok := tls["reality"].(map[string]any); ok && truthy(r["enabled"]) {
@@ -191,6 +202,11 @@ func credentialOf(typ string, obj map[string]any) string {
 		return str("method") + ":" + str("password")
 	case "tuic":
 		return strings.ToLower(str("uuid")) + ":" + str("password")
+	case "socks":
+		if str("username") == "" && str("password") == "" {
+			return ""
+		}
+		return str("username") + ":" + str("password")
 	}
 	return ""
 }
@@ -299,6 +315,9 @@ func identity(outbound json.RawMessage) (string, bool) {
 	}
 	return typ + "|" + strings.ToLower(host) + "|" + strconv.Itoa(port) + "|" + credentialOf(typ, obj), true
 }
+
+// happCrypt starts an encrypted Happ link (happ://crypt, crypt2, crypt3, ...).
+const happCrypt = "happ://crypt"
 
 // bomMark is a UTF-8 byte order mark that editors may put in front of pasted text.
 const bomMark = "\xef\xbb\xbf"

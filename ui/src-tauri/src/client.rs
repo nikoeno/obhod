@@ -43,6 +43,53 @@ pub struct Server {
     pub port: u16,
     pub active: bool,
     pub added_at: String,
+    /// The owning subscription's id, `""` for a server the user added by hand (added 2026-11-08).
+    #[serde(default)]
+    pub subscription_id: String,
+    /// The provider no longer lists this server; it stays while it is the active one (decision 50).
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// Data use of a subscription (`subscription-userinfo`). `total` 0 is unlimited; the zero time in `expire` is no expiry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: String,
+}
+
+/// What the last successful update found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionCounts {
+    pub servers: u32,
+    pub skipped_unsupported: u32,
+    pub skipped_invalid: u32,
+    pub skipped_duplicate: u32,
+    pub truncated: u32,
+    pub ignored: u32,
+}
+
+/// A subscription (`GET /subscriptions`). It never has the URL: the engine does not return it.
+/// `state` is `idle` or `updating`; `last_error` is `""` or a code the UI knows a sentence for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub added_at: String,
+    pub state: String,
+    pub auto_update: bool,
+    pub interval_hours: u32,
+    pub last_attempt_at: String,
+    pub last_success_at: String,
+    pub next_update_at: String,
+    pub last_error: String,
+    pub usage: Option<SubscriptionUsage>,
+    pub counts: SubscriptionCounts,
 }
 
 /// `POST /servers/test` answer. `code` is `""`, `invalid_input` or `unsupported_protocol`.
@@ -132,6 +179,19 @@ pub struct DesyncStarted {
     pub ok: bool,
     pub searching: bool,
 }
+
+/// Fixed sentences for failed subscription calls. They replace whatever the engine sent, so an answer
+/// can never carry text that quotes the pasted address (the URL is a secret). The one exception is
+/// the engine's "too long" sentence, which is fixed too.
+const SUB_INVALID: &str = "Use the subscription's https:// address, without a user name or password.";
+const SUB_TOO_LONG: &str = "The subscription URL is too long.";
+const SUB_ENCRYPTED: &str = "This is an encrypted Happ link. Ask your provider for the plain subscription URL.";
+const SUB_DUPLICATE: &str = "This subscription is already in the list.";
+const SUB_LIMIT: &str = "You can add up to 5 subscriptions. Remove one first.";
+const SUB_BUSY: &str = "This subscription cannot be changed now. It may be updating, in use, or the engine is busy.";
+const SUB_NOT_FOUND: &str = "This subscription is no longer in the list.";
+const SUB_BAD_REQUEST: &str = "The engine did not accept this subscription request.";
+const SUB_TOO_LARGE: &str = "The subscription request is too large.";
 
 /// What `POST /servers/test` takes: exactly one of the two.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -328,6 +388,57 @@ impl Api {
         parse(&self.raw("POST", "/desync/search", None).await?)
     }
 
+    /// `GET /subscriptions`: oldest first, `[]` when none.
+    pub async fn subscriptions(&self) -> Result<Vec<Subscription>, ApiError> {
+        parse(&self.raw("GET", "/subscriptions", None).await.map_err(subscription_error)?)
+    }
+
+    /// `POST /subscriptions` (202, `state: "updating"`; the result arrives as a `subscription` event).
+    /// The URL goes into the request body only; it is never logged, returned or put in an error.
+    pub async fn add_subscription(&self, url: &str, name: Option<&str>, auto_update: Option<bool>) -> Result<Subscription, ApiError> {
+        if url.trim().is_empty() {
+            return Err(ApiError::bad_request(SUB_BAD_REQUEST));
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("url".into(), Value::String(url.to_string()));
+        if let Some(n) = name.filter(|n| !n.is_empty()) {
+            body.insert("name".into(), Value::String(n.to_string()));
+        }
+        if let Some(a) = auto_update {
+            body.insert("autoUpdate".into(), Value::Bool(a));
+        }
+        parse(&self.raw("POST", "/subscriptions", Some(&Value::Object(body))).await.map_err(subscription_error)?)
+    }
+
+    /// `PATCH /subscriptions/{id}`. `name: Some("")` goes back to the provider's title; `None` leaves it.
+    /// At least one of the two fields is needed (checked here).
+    pub async fn edit_subscription(&self, id: &str, name: Option<&str>, auto_update: Option<bool>) -> Result<Subscription, ApiError> {
+        let id = subscription_id(id)?;
+        let mut body = serde_json::Map::new();
+        if let Some(n) = name {
+            body.insert("name".into(), Value::String(n.to_string()));
+        }
+        if let Some(a) = auto_update {
+            body.insert("autoUpdate".into(), Value::Bool(a));
+        }
+        if body.is_empty() {
+            return Err(ApiError::bad_request(SUB_BAD_REQUEST));
+        }
+        parse(&self.raw("PATCH", &format!("/subscriptions/{id}"), Some(&Value::Object(body))).await.map_err(subscription_error)?)
+    }
+
+    /// `POST /subscriptions/{id}/refresh` (202). `busy` when it is already updating.
+    pub async fn refresh_subscription(&self, id: &str) -> Result<Subscription, ApiError> {
+        let id = subscription_id(id)?;
+        parse(&self.raw("POST", &format!("/subscriptions/{id}/refresh"), None).await.map_err(subscription_error)?)
+    }
+
+    /// `DELETE /subscriptions/{id}`: the subscription and all its servers.
+    pub async fn delete_subscription(&self, id: &str) -> Result<Ack, ApiError> {
+        let id = subscription_id(id)?;
+        parse(&self.raw("DELETE", &format!("/subscriptions/{id}"), None).await.map_err(subscription_error)?)
+    }
+
     pub async fn test_server(&self, req: &TestRequest) -> Result<ServerTest, ApiError> {
         if req.id.is_some() == req.input.is_some() {
             return Err(ApiError::bad_request("Send either an id or an input."));
@@ -348,6 +459,28 @@ fn desync_error(mut e: ApiError) -> ApiError {
     if e.code == "invalid_input" {
         e.message = DESYNC_INVALID.to_string();
     }
+    e
+}
+
+/// Replaces the message of every subscription call error by a fixed sentence (see the constants).
+/// Codes the Rust side or the transport produce (`engine_unreachable`, ...) keep their own fixed text.
+fn subscription_error(mut e: ApiError) -> ApiError {
+    let fixed = match e.code.as_str() {
+        "invalid_input" if e.message == SUB_TOO_LONG => SUB_TOO_LONG,
+        "invalid_input" => SUB_INVALID,
+        "subscription_encrypted" => SUB_ENCRYPTED,
+        "duplicate" => SUB_DUPLICATE,
+        "limit_reached" => SUB_LIMIT,
+        "busy" => SUB_BUSY,
+        "not_found" => SUB_NOT_FOUND,
+        "bad_request" => SUB_BAD_REQUEST,
+        "too_large" => SUB_TOO_LARGE,
+        "engine_unreachable" | "forbidden" | "permission_denied" => return e,
+        _ => "Something went wrong.",
+    };
+    e.message = fixed.to_string();
+    e.commands = None;
+    e.details = None;
     e
 }
 
@@ -384,6 +517,11 @@ fn path_segment(s: &str) -> String {
         }
     }
     out
+}
+
+/// Subscription ids look like server ids.
+fn subscription_id(id: &str) -> Result<&str, ApiError> {
+    server_id(id).map_err(|_| ApiError::new("not_found", SUB_NOT_FOUND))
 }
 
 /// Ids are 16 lowercase hex characters; anything else cannot exist (404 on the engine too), and
@@ -570,8 +708,8 @@ mod tests {
                 "method_not_allowed" => 405,
                 "busy" => 409,
                 "too_large" => 413,
-                "invalid_input" | "unsupported_protocol" => 422,
-                "duplicate" | "limit_reached" => 409,
+                "invalid_input" | "unsupported_protocol" | "subscription_encrypted" => 422,
+                "duplicate" | "limit_reached" | "subscription_managed" => 409,
                 "engine_unreachable" => 503,
                 _ => 500,
             };
@@ -778,5 +916,136 @@ mod tests {
         srv.reply("POST", "/api/v1/desync/search", 202, &testdata("desync_search_started.golden.json"));
         let r = api.start_desync_search().await.unwrap();
         assert!(r.ok && r.searching);
+    }
+
+    const SUB_ID: &str = "00000000000000a1";
+
+    #[tokio::test]
+    async fn subscriptions_parse_their_golden_files() {
+        let (srv, api) = setup().await;
+        srv.reply("GET", "/api/v1/subscriptions", 200, &testdata("subscriptions_empty.golden.json"));
+        assert!(api.subscriptions().await.unwrap().is_empty());
+        srv.reply("GET", "/api/v1/subscriptions", 200, &testdata("subscriptions_filled.golden.json"));
+        let list = api.subscriptions().await.unwrap();
+        assert!(list.len() >= 2);
+        assert_eq!(list[0].usage.as_ref().unwrap().total, 107374182400);
+        assert_eq!(list[0].counts.skipped_unsupported, 2);
+        assert!(list.iter().any(|s| !s.last_error.is_empty()), "a failed one is in the golden list");
+        srv.reply("POST", "/api/v1/subscriptions", 202, &testdata("subscription_created.golden.json"));
+        let s = api.add_subscription("https://sub.example.com/token", None, Some(true)).await.unwrap();
+        assert_eq!(s.state, "updating");
+        assert!(s.usage.is_none(), "no subscription-userinfo means null usage");
+        srv.reply("PATCH", &format!("/api/v1/subscriptions/{SUB_ID}"), 200, &testdata("subscription_updated.golden.json"));
+        let s = api.edit_subscription(SUB_ID, Some("Work"), Some(false)).await.unwrap();
+        assert_eq!((s.name.as_str(), s.auto_update), ("Work", false));
+        srv.reply("POST", &format!("/api/v1/subscriptions/{SUB_ID}/refresh"), 202, &testdata("subscription_refresh.golden.json"));
+        assert_eq!(api.refresh_subscription(SUB_ID).await.unwrap().state, "updating");
+        srv.reply("DELETE", &format!("/api/v1/subscriptions/{SUB_ID}"), 200, &testdata("subscription_deleted.golden.json"));
+        assert!(api.delete_subscription(SUB_ID).await.unwrap().ok);
+    }
+
+    #[tokio::test]
+    async fn subscription_requests_carry_only_what_was_given() {
+        let (srv, api) = setup().await;
+        srv.reply("POST", "/api/v1/subscriptions", 202, &testdata("subscription_created.golden.json"));
+        api.add_subscription("https://sub.example.com/t", Some("Mine"), Some(false)).await.unwrap();
+        api.add_subscription("https://sub.example.com/t", Some(""), None).await.unwrap();
+        srv.reply("PATCH", &format!("/api/v1/subscriptions/{SUB_ID}"), 200, &testdata("subscription_updated.golden.json"));
+        api.edit_subscription(SUB_ID, Some(""), None).await.unwrap();
+        api.edit_subscription(SUB_ID, None, Some(true)).await.unwrap();
+        let reqs = srv.requests();
+        let body = |i: usize| serde_json::from_slice::<Value>(&reqs[i].body).unwrap();
+        assert_eq!(body(0), json!({ "url": "https://sub.example.com/t", "name": "Mine", "autoUpdate": false }));
+        assert_eq!(body(1), json!({ "url": "https://sub.example.com/t" }));
+        assert_eq!(body(2), json!({ "name": "" }), "an empty name restores the provider's title");
+        assert_eq!(body(3), json!({ "autoUpdate": true }));
+    }
+
+    #[tokio::test]
+    async fn bad_subscription_requests_never_reach_the_engine() {
+        let (srv, api) = setup().await;
+        for bad in ["", "../x", "0000000000000001/../../x", "ABCDEF0123456789"] {
+            assert_eq!(api.refresh_subscription(bad).await.unwrap_err().code, "not_found", "{bad}");
+            assert_eq!(api.delete_subscription(bad).await.unwrap_err().code, "not_found", "{bad}");
+            assert_eq!(api.edit_subscription(bad, Some("x"), None).await.unwrap_err().code, "not_found", "{bad}");
+        }
+        assert_eq!(api.edit_subscription(SUB_ID, None, None).await.unwrap_err().code, "bad_request");
+        assert_eq!(api.add_subscription("   ", None, None).await.unwrap_err().code, "bad_request");
+        assert!(srv.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn subscription_errors_map_to_their_codes_with_fixed_sentences() {
+        let (srv, api) = setup().await;
+        let add = [
+            (422, "error_subscription_invalid.golden.json", "invalid_input", SUB_INVALID),
+            (422, "error_subscription_url_too_long.golden.json", "invalid_input", SUB_TOO_LONG),
+            (422, "error_subscription_encrypted.golden.json", "subscription_encrypted", SUB_ENCRYPTED),
+            (409, "error_subscription_duplicate.golden.json", "duplicate", SUB_DUPLICATE),
+            (409, "error_subscription_limit.golden.json", "limit_reached", SUB_LIMIT),
+            (400, "error_subscription_bad_request.golden.json", "bad_request", SUB_BAD_REQUEST),
+            (413, "error_subscription_too_large.golden.json", "too_large", SUB_TOO_LARGE),
+            (500, "error_subscription_internal.golden.json", "internal", "Something went wrong."),
+        ];
+        for (status, file, code, sentence) in add {
+            srv.reply("POST", "/api/v1/subscriptions", status, &testdata(file));
+            let e = api.add_subscription("https://sub.example.com/t", None, None).await.unwrap_err();
+            assert_eq!((e.code.as_str(), e.message.as_str()), (code, sentence), "{file}");
+        }
+        let others = [
+            ("POST", format!("/api/v1/subscriptions/{SUB_ID}/refresh"), 409, "error_subscription_busy.golden.json", "busy"),
+            ("POST", format!("/api/v1/subscriptions/{SUB_ID}/refresh"), 404, "error_subscription_not_found.golden.json", "not_found"),
+            ("DELETE", format!("/api/v1/subscriptions/{SUB_ID}"), 409, "error_subscription_delete_busy.golden.json", "busy"),
+        ];
+        for (method, path, status, file, code) in others {
+            srv.reply(method, &path, status, &testdata(file));
+            let e = if method == "DELETE" { api.delete_subscription(SUB_ID).await.unwrap_err() } else { api.refresh_subscription(SUB_ID).await.unwrap_err() };
+            assert_eq!(e.code, code, "{file}");
+            assert!(!e.message.is_empty());
+        }
+        srv.reply("PATCH", &format!("/api/v1/subscriptions/{SUB_ID}"), 400, &testdata("error_subscription_patch_empty.golden.json"));
+        assert_eq!(api.edit_subscription(SUB_ID, Some("x"), None).await.unwrap_err().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn server_calls_keep_the_subscription_codes() {
+        let (srv, api) = setup().await;
+        srv.reply("POST", "/api/v1/servers", 422, &testdata("error_server_subscription_encrypted.golden.json"));
+        assert_eq!(api.add_server("happ://crypt3/x", None).await.unwrap_err().code, "subscription_encrypted");
+        srv.reply("DELETE", "/api/v1/servers/0000000000000002", 409, &testdata("error_server_subscription_managed.golden.json"));
+        assert_eq!(api.delete_server("0000000000000002").await.unwrap_err().code, "subscription_managed");
+        srv.reply("POST", "/api/v1/servers/test", 200, &testdata("server_test_subscription_encrypted.golden.json"));
+        let t = api.test_server(&TestRequest { id: None, input: Some("happ://crypt3/x".into()) }).await.unwrap();
+        assert_eq!((t.ok, t.code.as_str()), (false, "subscription_encrypted"));
+        srv.reply("GET", "/api/v1/servers", 200, &testdata("servers_subscription.golden.json"));
+        let list = api.servers().await.unwrap();
+        assert_eq!(list[0].subscription_id, "");
+        assert!(list[1].stale && list[1].active && list[1].subscription_id == SUB_ID);
+        srv.reply("GET", "/api/v1/servers", 200, &testdata("servers_filled.golden.json"));
+        assert!(api.servers().await.unwrap().iter().all(|s| s.subscription_id.is_empty() && !s.stale), "an older engine answer reads as manual");
+    }
+
+    /// The URL is a secret: an engine (or a tampered one) that quotes it in an error, or a malformed
+    /// answer, must not get it into anything the webview or a log sees.
+    #[tokio::test]
+    async fn the_subscription_url_never_reaches_an_error_or_a_debug_dump() {
+        let (srv, api) = setup().await;
+        let marker = "https://sub.example.com/MARKER-TOKEN-9f3a";
+        let quoting = format!(r#"{{"error":"bad url {marker}","code":"invalid_input","commands":["{marker}"]}}"#);
+        for (status, body) in [(422, quoting.clone()), (409, quoting.replace("invalid_input", "duplicate")), (500, quoting.replace("invalid_input", "odd_new_code"))] {
+            srv.reply("POST", "/api/v1/subscriptions", status, &body);
+            let e = api.add_subscription(marker, Some("n"), Some(true)).await.unwrap_err();
+            let shown = format!("{e} {e:?} {}", serde_json::to_string(&e).unwrap());
+            assert!(!shown.contains("MARKER-TOKEN"), "{shown}");
+        }
+        // A success answer that is not a subscription is rejected without echoing anything.
+        srv.reply("POST", "/api/v1/subscriptions", 202, &format!(r#"{{"url":"{marker}"}}"#));
+        let e = api.add_subscription(marker, None, None).await.unwrap_err();
+        assert!(!format!("{e} {e:?}").contains("MARKER-TOKEN"));
+        assert!(!format!("{api:?}").contains("MARKER-TOKEN"));
+        // The success path returns nothing of the request either.
+        srv.reply("POST", "/api/v1/subscriptions", 202, &testdata("subscription_created.golden.json"));
+        let s = api.add_subscription(marker, None, None).await.unwrap();
+        assert!(!format!("{s:?} {}", serde_json::to_string(&s).unwrap()).contains("MARKER-TOKEN"));
     }
 }

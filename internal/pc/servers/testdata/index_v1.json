@@ -1,0 +1,23 @@
+{
+  "active": "fedcba9876543210",
+  "servers": [
+    {
+      "id": "0123456789abcdef",
+      "name": "Server 1",
+      "protocol": "trojan",
+      "host": "192.0.2.1",
+      "port": 443,
+      "engine": "singbox",
+      "addedAt": "2026-10-31T10:00:00Z"
+    },
+    {
+      "id": "fedcba9876543210",
+      "name": "Home VPS",
+      "protocol": "vless",
+      "host": "example.com",
+      "port": 8443,
+      "engine": "singbox",
+      "addedAt": "2026-11-01T08:30:00Z"
+    }
+  ]
+}

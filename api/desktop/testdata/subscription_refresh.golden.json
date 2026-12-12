@@ -1,0 +1,27 @@
+{
+  "id": "00000000000000a1",
+  "name": "Provider 1",
+  "host": "sub1.example.com",
+  "addedAt": "2026-10-31T13:00:00Z",
+  "state": "updating",
+  "autoUpdate": true,
+  "intervalHours": 24,
+  "lastAttemptAt": "2026-10-31T13:00:05Z",
+  "lastSuccessAt": "2026-10-31T13:00:05Z",
+  "nextUpdateAt": "2026-11-01T12:00:00Z",
+  "lastError": "",
+  "usage": {
+    "upload": 0,
+    "download": 1073741824,
+    "total": 107374182400,
+    "expire": "2027-01-01T00:00:00Z"
+  },
+  "counts": {
+    "servers": 12,
+    "skippedUnsupported": 2,
+    "skippedInvalid": 0,
+    "skippedDuplicate": 1,
+    "truncated": 0,
+    "ignored": 3
+  }
+}

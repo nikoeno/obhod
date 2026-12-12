@@ -1,0 +1,11 @@
+vless://00000000-0000-4000-8000-000000000000@192.0.2.1:443?security=tls&sni=example.com&type=ws&path=%2Fws#VLESS%20one
+vless://00000000-0000-4000-8000-000000000000@192.0.2.20:443?security=tls&type=xhttp&path=%2F#XHTTP
+vless://00000000-0000-4000-8000-000000000000@192.0.2.21:443?type=kcp#KCP
+trojan://@192.0.2.22:443#no%20password
+vless://not-a-uuid@192.0.2.23:443
+garbage line without a scheme
+wireguard://key@192.0.2.24:51820
+happ://crypt3/AAAAAAAA
+vmess://eyJhZGQiOiIxOTIuMC4yLjI1IiwicG9ydCI6IjQ0MyIsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAwIiwibmV0Ijoid3MiLCJwYXRoIjoiL3YiLCJ0bHMiOiJ0bHMiLCJwcyI6IlZNZXNzIG9rIn0=
+socks4://192.0.2.26:1080
+trojan://fake-password-1@192.0.2.2:443?sni=example.com#Trojan%20two

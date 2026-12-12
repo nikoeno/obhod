@@ -1,0 +1,6 @@
+socks://ZmFrZS11c2VyOmZha2UtcGFzc3dvcmQtMzA=@192.0.2.30:1080#v2rayN%20form
+socks5://fake-user:fake%2Fpassword-31@192.0.2.31:1080#Percent%20form
+socks5://192.0.2.32:1080#No%20auth
+socks://[2001:db8::33]:1080
+socks://192.0.2.34
+socks4://192.0.2.35:1080

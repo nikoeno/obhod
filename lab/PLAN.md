@@ -1,6 +1,6 @@
 # Implementation plan — lab (end-to-end tests)
 
-Status: done (2026-10-14). L0-L10 implemented and verified as root in WSL2 (`make e2e`: 76 scenarios pass). Open items that are not lab work: task card 07 (flaky checker test), IPv6 for the `ip rule` exemption, a public `analyzer.ErrNoUplink`. Each module's `API.md` stays the source of truth; this file records how the lab was built and what it found.
+Status: done (2026-10-14); extended 2026-11-08 by task 09 M8 (`lab/fakesub`, `Lab.AddSubscriptionHost`, `Lab.ShareLinks`, `Splitter.API`, `TestSubscription`). L0-L10 implemented and verified as root in WSL2 (`make e2e`: 99 scenarios pass: the 76 of L0-L10, unchanged, and the 23 of `TestSubscription`). Open items that are not lab work: task card 07 (flaky checker test), IPv6 for the `ip rule` exemption, a public `analyzer.ErrNoUplink`. Each module's `API.md` stays the source of truth; this file records how the lab was built and what it found.
 
 ## 0. Goal
 

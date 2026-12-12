@@ -27,10 +27,15 @@ type serverBody struct {
 	Port     int       `json:"port"`
 	Active   bool      `json:"active"`
 	AddedAt  time.Time `json:"addedAt"`
+	// SubscriptionID is the owning subscription's id, "" for a manual server; Stale
+	// marks an active subscription server the last refresh no longer listed (decision 50).
+	SubscriptionID string `json:"subscriptionId"`
+	Stale          bool   `json:"stale"`
 }
 
 func toServerBody(s pc.Server) serverBody {
-	return serverBody{ID: s.ID, Name: s.Name, Protocol: s.Protocol, Engine: s.Engine, Host: s.Host, Port: s.Port, Active: s.Active, AddedAt: s.AddedAt.UTC()}
+	return serverBody{ID: s.ID, Name: s.Name, Protocol: s.Protocol, Engine: s.Engine, Host: s.Host, Port: s.Port, Active: s.Active, AddedAt: s.AddedAt.UTC(),
+		SubscriptionID: s.Subscription, Stale: s.Stale}
 }
 
 type addServerRequest struct {
@@ -135,6 +140,8 @@ func (s *server) postServerTest(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusOK, testServerBody{Protocol: protocol, Code: codeInvalidInput})
 	case errors.Is(err, pc.ErrUnsupportedProtocol):
 		s.writeJSON(w, http.StatusOK, testServerBody{Protocol: protocol, Code: codeUnsupported})
+	case errors.Is(err, pc.ErrSubscriptionEncrypted):
+		s.writeJSON(w, http.StatusOK, testServerBody{Protocol: protocol, Code: codeSubEncrypted})
 	default:
 		s.serverError(w, r, err)
 	}
@@ -149,16 +156,12 @@ type userMessage interface{ UserMessage() string }
 // on (they hold no value from the input); anything else becomes the default
 // sentence of its code, and its text goes nowhere (pc logs the details).
 func (s *server) serverError(w http.ResponseWriter, r *http.Request, err error) {
-	say := func(def string) string {
-		var um userMessage
-		if errors.As(err, &um) {
-			if m := um.UserMessage(); m != "" {
-				return m
-			}
-		}
-		return def
-	}
+	say := func(def string) string { return safeSentence(err, def) }
 	switch {
+	case errors.Is(err, pc.ErrSubscriptionManaged): // decision 49
+		s.writeError(w, http.StatusConflict, codeSubManaged, say("This server belongs to a subscription. Remove the subscription instead."))
+	case errors.Is(err, pc.ErrSubscriptionEncrypted):
+		s.writeError(w, http.StatusUnprocessableEntity, codeSubEncrypted, say(msgSubEncrypted))
 	case errors.Is(err, pc.ErrInvalidInput):
 		s.writeError(w, http.StatusUnprocessableEntity, codeInvalidInput, say("The server settings are not valid."))
 	case errors.Is(err, pc.ErrUnsupportedProtocol):

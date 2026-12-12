@@ -1,6 +1,6 @@
 // Detour-server wording and rules (docs/UI.md 5.4, 6, 10). All sentences come from design/copy.ts.
 
-import { pages, serverErrors } from '../../design/copy';
+import { pages, serverErrors, subscriptionEncrypted } from '../../design/copy';
 import type { ConnState, Server, ServerTest } from '../backend/types';
 import { fill } from './format';
 
@@ -42,6 +42,10 @@ export function serverErrorText(e: { code?: string; message?: string } | null | 
       return serverErrors.limit_reached;
     case 'too_large':
       return serverErrors.too_large;
+    case 'subscription_managed':
+      return serverErrors.subscription_managed;
+    case 'subscription_encrypted':
+      return subscriptionEncrypted;
     case 'not_found':
       return serverErrors.not_found;
     case 'engine_unreachable':
@@ -55,6 +59,7 @@ export function serverErrorText(e: { code?: string; message?: string } | null | 
 export function testResultText(r: ServerTest): string {
   if (r.ok) return fill(d.add.testOk, { protocol: protocolName(r.protocol) });
   if (r.code === 'unsupported_protocol') return d.add.testUnsupported;
+  if (r.code === 'subscription_encrypted') return subscriptionEncrypted;
   return d.add.testInvalid;
 }
 

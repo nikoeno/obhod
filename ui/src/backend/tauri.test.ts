@@ -38,6 +38,13 @@ describe('the mocked invoke layer', () => {
     await backend.deleteServer('0000000000000001');
     await backend.testServer({ input: 'vless://x' });
     await backend.testServer({ id: '0000000000000001' });
+    await backend.listSubscriptions();
+    await backend.addSubscription('https://sub.example.com/t', { name: 'Mine', autoUpdate: false });
+    await backend.addSubscription('https://sub.example.com/t');
+    await backend.editSubscription('00000000000000a1', { name: '' });
+    await backend.editSubscription('00000000000000a1', { autoUpdate: true });
+    await backend.refreshSubscription('00000000000000a1');
+    await backend.deleteSubscription('00000000000000a1');
     await backend.listSites();
     await backend.setSite('example.com', 'block');
     await backend.deleteSite('example.com');
@@ -66,6 +73,13 @@ describe('the mocked invoke layer', () => {
       { cmd: 'servers_delete', args: { id: '0000000000000001' } },
       { cmd: 'servers_test', args: { request: { input: 'vless://x' } } },
       { cmd: 'servers_test', args: { request: { id: '0000000000000001' } } },
+      { cmd: 'subscriptions_list' },
+      { cmd: 'subscriptions_add', args: { url: 'https://sub.example.com/t', name: 'Mine', autoUpdate: false } },
+      { cmd: 'subscriptions_add', args: { url: 'https://sub.example.com/t', name: null, autoUpdate: null } },
+      { cmd: 'subscriptions_edit', args: { id: '00000000000000a1', name: '', autoUpdate: null } },
+      { cmd: 'subscriptions_edit', args: { id: '00000000000000a1', name: null, autoUpdate: true } },
+      { cmd: 'subscriptions_refresh', args: { id: '00000000000000a1' } },
+      { cmd: 'subscriptions_delete', args: { id: '00000000000000a1' } },
       { cmd: 'sites_list' },
       { cmd: 'site_set', args: { domain: 'example.com', action: 'block' } },
       { cmd: 'site_delete', args: { domain: 'example.com' } },

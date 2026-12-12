@@ -20,12 +20,17 @@ import (
 type Server struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
-	Protocol string    `json:"protocol"` // sing-box outbound "type": vless | vmess | trojan | shadowsocks | hysteria2 | tuic
+	Protocol string    `json:"protocol"` // sing-box outbound "type": vless | vmess | trojan | shadowsocks | hysteria2 | tuic | socks
 	Host     string    `json:"host"`
 	Port     int       `json:"port"`
 	Engine   string    `json:"engine"` // "singbox"; "xray" is reserved
 	AddedAt  time.Time `json:"addedAt"`
 	Active   bool      `json:"active"`
+	// Subscription is the id of the owning subscription; "" for a manual server.
+	Subscription string `json:"subscription,omitempty"`
+	// Stale is set only on a subscription's server that the last refresh no
+	// longer listed but that is active (decision 50).
+	Stale bool `json:"stale,omitempty"`
 }
 
 // Checker is the dry run of a candidate outbound: the caller renders a full
@@ -70,6 +75,9 @@ type indexEntry struct {
 	Port     int       `json:"port"`
 	Engine   string    `json:"engine"`
 	AddedAt  time.Time `json:"addedAt"`
+	// Subscription is the owning subscription's id ("" = manual); Stale see Server.
+	Subscription string `json:"subscription,omitempty"`
+	Stale        bool   `json:"stale,omitempty"`
 }
 
 // Store keeps the servers in dir: <id>.json holds the raw outbound (0600) and
@@ -81,8 +89,9 @@ type Store struct {
 	newID func() string
 	now   func() time.Time
 
-	mu  sync.Mutex
-	idx indexFile
+	mu   sync.Mutex
+	idx  indexFile
+	subs subsFile
 }
 
 // New opens the store in dir (Paths.Secrets/servers), creating it with mode
@@ -110,6 +119,7 @@ func New(dir string, fsys FS, check Checker, newID func() string, opts ...Option
 		}
 	}
 	b, err := fsys.ReadFile(filepath.Join(dir, indexName))
+	indexLoaded := false
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -123,8 +133,40 @@ func New(dir string, fsys FS, check Checker, newID func() string, opts ...Option
 				return nil, errors.New("servers: the index file is not valid")
 			}
 		}
+		indexLoaded = true
+	}
+	if err := s.loadSubscriptions(); err != nil {
+		return nil, err
+	}
+	// A server whose subscription is gone is a manual server from now on.
+	for i, e := range s.idx.Servers {
+		if e.Subscription != "" && s.findSub(e.Subscription) < 0 {
+			s.idx.Servers[i].Subscription, s.idx.Servers[i].Stale = "", false
+		}
+	}
+	if indexLoaded {
+		s.removeOrphans()
 	}
 	return s, nil
+}
+
+// removeOrphans removes <id>.json files the index does not name: the leftovers
+// of an interrupted refresh or delete. Only called after a valid index loaded.
+func (s *Store) removeOrphans() {
+	names, err := s.fs.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	named := make(map[string]bool, len(s.idx.Servers))
+	for _, e := range s.idx.Servers {
+		named[e.ID] = true
+	}
+	for _, n := range names {
+		id, ok := strings.CutSuffix(n, ".json")
+		if ok && validID(id) && !named[id] {
+			_ = s.fs.Remove(filepath.Join(s.dir, n))
+		}
+	}
 }
 
 // RandomID returns 16 random hexadecimal characters from crypto/rand.
@@ -151,7 +193,8 @@ func validID(id string) bool {
 func (s *Store) file(id string) string { return filepath.Join(s.dir, id+".json") }
 func (s *Store) indexPath() string     { return filepath.Join(s.dir, indexName) }
 func (s *Store) server(e indexEntry) Server {
-	return Server{ID: e.ID, Name: e.Name, Protocol: e.Protocol, Host: e.Host, Port: e.Port, Engine: e.Engine, AddedAt: e.AddedAt, Active: e.ID == s.idx.Active}
+	return Server{ID: e.ID, Name: e.Name, Protocol: e.Protocol, Host: e.Host, Port: e.Port, Engine: e.Engine, AddedAt: e.AddedAt, Active: e.ID == s.idx.Active,
+		Subscription: e.Subscription, Stale: e.Stale}
 }
 
 func (s *Store) find(id string) int {
@@ -232,7 +275,7 @@ func (s *Store) Add(ctx context.Context, input, name string) (Server, error) {
 			return Server{}, newError(ErrDuplicate, "This server is already in the list.")
 		}
 	}
-	if len(s.idx.Servers) >= MaxServers {
+	if s.manualCount() >= MaxServers {
 		return Server{}, newError(ErrLimit, "The list is full (20 servers). Remove one first.")
 	}
 	if err := s.dryRun(ctx, p.Outbound); err != nil {
@@ -245,15 +288,7 @@ func (s *Store) Add(ctx context.Context, input, name string) (Server, error) {
 	if name == "" {
 		name = s.defaultName()
 	}
-	var sid string
-	for {
-		sid = s.newID()
-		if validID(sid) && s.find(sid) < 0 {
-			if _, err := s.fs.ReadFile(s.file(sid)); errors.Is(err, fs.ErrNotExist) {
-				break
-			}
-		}
-	}
+	sid := s.freshID(nil)
 	if err := s.fs.WriteFileAtomic(s.file(sid), append(append([]byte(nil), p.Outbound...), '\n'), fileMode); err != nil {
 		return Server{}, fmt.Errorf("servers: store: %w", err)
 	}
@@ -272,9 +307,39 @@ func (s *Store) defaultName() string {
 	for _, e := range s.idx.Servers {
 		used[e.Name] = true
 	}
-	for n := len(s.idx.Servers) + 1; ; n++ {
-		if name := fmt.Sprintf("Server %d", n); !used[name] {
+	return nextName("Server", len(s.idx.Servers)+1, used)
+}
+
+// nextName returns "<prefix> N" for the first N >= from that is not used.
+func nextName(prefix string, from int, used map[string]bool) string {
+	for n := from; ; n++ {
+		if name := fmt.Sprintf("%s %d", prefix, n); !used[name] {
 			return name
+		}
+	}
+}
+
+// manualCount is the number of servers that belong to no subscription.
+func (s *Store) manualCount() int {
+	n := 0
+	for _, e := range s.idx.Servers {
+		if e.Subscription == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// freshID returns a new valid id not used by a server, a subscription, a
+// file in the directory or taken.
+func (s *Store) freshID(taken map[string]bool) string {
+	for {
+		id := s.newID()
+		if !validID(id) || s.find(id) >= 0 || s.findSub(id) >= 0 || taken[id] {
+			continue
+		}
+		if _, err := s.fs.ReadFile(s.file(id)); errors.Is(err, fs.ErrNotExist) {
+			return id
 		}
 	}
 }
@@ -393,6 +458,9 @@ func (s *Store) Delete(id string) error {
 	i := s.find(id)
 	if !validID(id) || i < 0 {
 		return newError(ErrNotFound, "There is no such server.")
+	}
+	if s.idx.Servers[i].Subscription != "" {
+		return newError(ErrManaged, "This server comes from a subscription. Remove the subscription instead.")
 	}
 	next := indexFile{Active: s.idx.Active, Servers: append(append([]indexEntry(nil), s.idx.Servers[:i]...), s.idx.Servers[i+1:]...)}
 	if next.Active == id {

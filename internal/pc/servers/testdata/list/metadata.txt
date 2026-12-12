@@ -1,0 +1,12 @@
+#profile-title: Example provider
+#subscription-userinfo: upload=1; download=2; total=0; expire=0
+#profile-update-interval: 12
+#profile-title: Second title is ignored
+#announce: not kept
+# just a comment
+vless://00000000-0000-4000-8000-000000000000@192.0.2.1:443?security=tls&sni=example.com&type=ws&path=%2Fws#VLESS%20one
+trojan://fake-password-1@192.0.2.2:443?sni=example.com#Trojan%20two
+ss://YWVzLTI1Ni1nY206ZmFrZS1wYXNzd29yZC0z@192.0.2.3:8388#SS%20three
+hy2://fake-password-4@192.0.2.4:443?sni=example.com#Hy2%20four
+socks://ZmFrZS11c2VyOmZha2UtcGFzc3dvcmQtNQ==@192.0.2.5:1080#Socks%20five
+trojan://fake-password-6@192.0.2.6:443#%3E%3E%3E%3F%3E%3E%3F%3F

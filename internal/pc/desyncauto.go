@@ -380,7 +380,7 @@ func (a *App) SetDesync(ctx context.Context, preset string) error {
 		return err
 	}
 	if preset != desync.PresetAuto {
-		a.stopSearch(false)
+		a.cancelSearch()
 	}
 	a.setTable(a.d.checker.Table())
 	a.log.Info("desync preset chosen", "preset", preset)
@@ -472,7 +472,9 @@ func (a *App) startSearch(reason searchReason) error {
 	}
 	now := a.d.clk.Now()
 	a.dsMu.Lock()
-	if a.dsSearch != nil {
+	// The state again, in one step with publishing the search: a disconnect that began after the check above
+	// either finds this search and ends it, or has already moved the state and this start is refused.
+	if a.dsSearch != nil || a.State() != StateConnected {
 		a.dsMu.Unlock()
 		return refuse(ErrDesyncBusy)
 	}
@@ -615,21 +617,29 @@ func (a *App) mergeRecord(old autodesync.Record, res autodesync.Result, now time
 	return rec
 }
 
-// stopSearch cancels a running search; wait blocks (bounded) until it has ended. Callers that hold the op
-// lock must not wait: the search may be waiting for it.
-func (a *App) stopSearch(wait bool) {
+// cancelSearch cancels a running search and returns it (nil when none runs) without waiting for its end.
+func (a *App) cancelSearch() *searchRun {
 	a.dsMu.Lock()
 	run := a.dsSearch
 	a.dsMu.Unlock()
-	if run == nil {
-		return
+	if run != nil {
+		run.cancel()
 	}
-	run.cancel()
-	if !wait {
+	return run
+}
+
+// endSearch cancels a running search and waits until it has ended, bounded by stepTimeout and ctx. It is safe
+// with the op lock held: the only thing a search waits for under that lock is the lock itself, and that wait
+// ends with the search's context.
+func (a *App) endSearch(ctx context.Context) {
+	run := a.cancelSearch()
+	if run == nil {
 		return
 	}
 	select {
 	case <-run.done:
+	case <-ctx.Done():
+		a.log.Warn("the desync search had not stopped when the caller gave up")
 	case <-time.After(stepTimeout):
 		a.log.Warn("the desync search did not stop in time")
 	}

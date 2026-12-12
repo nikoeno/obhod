@@ -5,12 +5,14 @@
 // mocked invoke layer; the app creates one store and provides it with `provideStore`.
 
 import { inject, reactive, type App, type InjectionKey } from 'vue';
-import { BackendError, type Activated, type Backend, type CheckEvent, type ConnState, type Desync, type DesyncEvent, type DesyncPreset, type EngineEvent, type EngineErrorBody, type EngineState, type NetworkSeen, type Route, type RouteInfo, type Problem, type Server, type ServerTest, type SiteAction, type SiteRule, type Snapshot, type TestRequest, type Traffic } from './backend/types';
+import { BackendError, type Activated, type Backend, type CheckEvent, type ConnState, type Desync, type DesyncEvent, type DesyncPreset, type EngineEvent, type EngineErrorBody, type EngineState, type NetworkSeen, type Route, type RouteInfo, type Problem, type Server, type ServerTest, type SiteAction, type SiteRule, type Snapshot, type Subscription, type SubscriptionAdd, type SubscriptionEdit, type SubscriptionEvent, type TestRequest, type Traffic } from './backend/types';
 import { mergeChanges } from './lib/activityModel';
 import { nextProgress, type DesyncProgress } from './lib/desyncModel';
-import { errorInfo, type ErrorInfo } from './lib/errors';
+import { errorInfo, lastErrorText, type ErrorInfo } from './lib/errors';
+import { fill } from './lib/format';
+import { serversCountText } from './lib/subscriptionModel';
 import { createProblemHold, HIDE_DELAY_MS } from './lib/problems';
-import { routes as routeCopy } from '../design/copy';
+import { pages, routes as routeCopy } from '../design/copy';
 
 export const SERIES_LEN = 30;
 export const SERIES_ROUTES = ['direct', 'tunnel', 'desync', 'proxy'] as const;
@@ -33,6 +35,9 @@ export interface StoreState {
   routes: RouteInfo[];
   servers: Server[];
   serversLoaded: boolean;
+  /** `GET /subscriptions`, oldest first. The engine never sends the URL. */
+  subscriptions: Subscription[];
+  subscriptionsLoaded: boolean;
   /** The user's per-site rules (`GET /sites`). */
   sites: SiteRule[];
   /** `GET /desync`; null until read. */
@@ -74,6 +79,8 @@ export function newState(): StoreState {
     routes: [],
     servers: [],
     serversLoaded: false,
+    subscriptions: [],
+    subscriptionsLoaded: false,
     sites: [],
     desync: null,
     desyncPresets: [],
@@ -95,6 +102,8 @@ export function createStore(backend: Backend, deps: StoreDeps) {
   const errorListeners = new Set<(info: ErrorInfo) => void>();
   let unlisten: (() => void) | null = null;
   let ticks = 0;
+  /** Subscriptions the user started in this session (add, Refresh): their result gets a toast. Scheduled updates do not. */
+  const watching = new Set<string>();
   const hold = createProblemHold((shown) => (S.problems = shown), deps.problemHideMs ?? HIDE_DELAY_MS);
 
   /** Called when a new error appears in `state.error` (after a failed Start, a crash, a failed switch). */
@@ -138,10 +147,20 @@ export function createStore(backend: Backend, deps: StoreDeps) {
   /** Reads everything once. False when the engine could not be reached. */
   async function refresh(): Promise<boolean> {
     try {
-      const [st, routes, servers, sites] = await Promise.all([backend.getState(), backend.getRoutes(), backend.listServers().catch(() => null), backend.listSites().catch(() => null)]);
+      const [st, routes, servers, sites, subs] = await Promise.all([
+        backend.getState(),
+        backend.getRoutes(),
+        backend.listServers().catch(() => null),
+        backend.listSites().catch(() => null),
+        backend.listSubscriptions().catch(() => null),
+      ]);
       S.routes = routes;
       void refreshDesync();
       if (sites) S.sites = sites;
+      if (subs) {
+        S.subscriptions = subs;
+        S.subscriptionsLoaded = true;
+      }
       if (servers) {
         S.servers = servers;
         S.serversLoaded = true;
@@ -164,6 +183,41 @@ export function createStore(backend: Backend, deps: StoreDeps) {
       if (e instanceof BackendError && e.code === 'engine_unreachable') setEngineDown();
       return null;
     }
+  }
+
+  /** Refetches the subscriptions. Returns them, or null if the call failed (an older engine answers 404: the list stays empty). */
+  async function refreshSubscriptions(): Promise<Subscription[] | null> {
+    try {
+      S.subscriptions = await backend.listSubscriptions();
+      S.subscriptionsLoaded = true;
+      return S.subscriptions;
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'engine_unreachable') setEngineDown();
+      return null;
+    }
+  }
+
+  /** The toast for a finished update the user started: the server count, or the sentence of the error. */
+  function announce(sub: Subscription): void {
+    if (!watching.delete(sub.id)) return;
+    if (sub.lastError) deps.toast(lastErrorText(sub.lastError));
+    else deps.toast(fill(pages.settings.detour.sub.updatedToast, { name: sub.name, servers: serversCountText(sub.counts.servers) }));
+  }
+
+  /**
+   * A `subscription` event carries only the id, the state and the result. Refetch the list; when the update ended also the
+   * servers (and the tunnel: an active server may have changed or gone stale), then tell the user if they started it.
+   */
+  async function onSubscription(ev: SubscriptionEvent): Promise<void> {
+    const known = S.subscriptions.find((x) => x.id === ev.id);
+    if (known) known.state = ev.state;
+    await refreshSubscriptions();
+    if (ev.state !== 'idle') return;
+    await refreshServers();
+    if (ev.result === 'ok') await refreshTunnel();
+    const sub = S.subscriptions.find((x) => x.id === ev.id);
+    if (sub) announce(sub);
+    else watching.delete(ev.id);
   }
 
   /** Refetches the rules and the table: a rule that only changes the source of a row sends no `routes` event. */
@@ -256,6 +310,9 @@ export function createStore(backend: Backend, deps: StoreDeps) {
       case 'desync':
         onDesync(ev.data);
         break;
+      case 'subscription':
+        void onSubscription(ev.data);
+        break;
       case 'shutdown':
         // The last event before the engine closes the stream.
         if (!S.quit) setEngineDown();
@@ -264,6 +321,7 @@ export function createStore(backend: Backend, deps: StoreDeps) {
         // The engine keeps no replay buffer: the first state event is the truth; the table is refetched.
         void refreshRoutes();
         void refreshDesync();
+        void refreshSubscriptions();
         break;
       case 'stream-lost':
         // Find out whether the engine is gone; the Rust side keeps reconnecting by itself.
@@ -411,6 +469,61 @@ export function createStore(backend: Backend, deps: StoreDeps) {
     }
   }
 
+  // Subscription calls throw the BackendError; the caller shows subscriptionErrorText(e, ctx) where the user is looking.
+  // The URL goes to the backend once and is not kept here.
+
+  /** Adds a subscription. The first fetch runs in the engine; its result arrives as a `subscription` event. */
+  async function addSubscription(url: string, opts?: SubscriptionAdd): Promise<Subscription> {
+    const sub = await guarded(backend.addSubscription(url, opts));
+    watching.add(sub.id);
+    await refreshSubscriptions();
+    // The result may have arrived before this answer was read.
+    const now = S.subscriptions.find((x) => x.id === sub.id);
+    if (now && now.state === 'idle') {
+      await refreshServers();
+      announce(now);
+    }
+    return sub;
+  }
+
+  async function editSubscription(id: string, edit: SubscriptionEdit): Promise<Subscription> {
+    const sub = await guarded(backend.editSubscription(id, edit));
+    await refreshSubscriptions();
+    return sub;
+  }
+
+  /** Starts an update now. `busy` (it is already updating) refreshes the list so the button follows the truth. */
+  async function refreshSubscription(id: string): Promise<void> {
+    try {
+      await guarded(backend.refreshSubscription(id));
+    } catch (e) {
+      if (e instanceof BackendError && (e.code === 'busy' || e.code === 'not_found')) await refreshSubscriptions();
+      throw e;
+    }
+    watching.add(id);
+    const sub = S.subscriptions.find((x) => x.id === id);
+    if (sub) sub.state = 'updating';
+    await refreshSubscriptions();
+    // The result may have arrived before this answer was read.
+    const now = S.subscriptions.find((x) => x.id === id);
+    if (now && now.state === 'idle') {
+      await refreshServers();
+      announce(now);
+    }
+  }
+
+  async function removeSubscription(id: string): Promise<void> {
+    try {
+      await guarded(backend.deleteSubscription(id));
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'not_found') await Promise.all([refreshSubscriptions(), refreshServers()]);
+      throw e;
+    }
+    watching.delete(id);
+    await Promise.all([refreshSubscriptions(), refreshServers()]);
+    await refreshTunnel();
+  }
+
   function testServer(req: TestRequest): Promise<ServerTest> {
     return guarded(backend.testServer(req));
   }
@@ -505,6 +618,11 @@ export function createStore(backend: Backend, deps: StoreDeps) {
     addServer,
     activateServer,
     removeServer,
+    refreshSubscriptions,
+    addSubscription,
+    editSubscription,
+    refreshSubscription,
+    removeSubscription,
     testServer,
     setSite,
     removeSite,

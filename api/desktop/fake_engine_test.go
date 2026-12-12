@@ -35,6 +35,7 @@ type fakeEngine struct {
 	srv      srvState
 	site     siteState
 	desy     desyncState
+	subscr   subState // subscriptions (fake_subscriptions_test.go)
 
 	// connectHook runs inside Connect (state connecting) and decides its result.
 	connectHook func(ctx context.Context) error
@@ -352,6 +353,9 @@ func (f *fakeEngine) AddServer(_ context.Context, input, name string) (pc.Server
 	if add != nil {
 		return add(input, name)
 	}
+	if isEncryptedLink(input) {
+		return pc.Server{}, errFakeEncrypted
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.srv.list) >= 20 {
@@ -408,6 +412,8 @@ func (f *fakeEngine) DeleteServer(_ context.Context, id string) error {
 	switch {
 	case i < 0:
 		return pc.ErrServerNotFound
+	case f.srv.list[i].Subscription != "": // checked first, like pc (decision 49)
+		return &userErr{pc.ErrSubscriptionManaged, "This server comes from a subscription. Remove the subscription instead."}
 	case f.state == pc.StateConnecting || f.state == pc.StateDisconnecting,
 		f.state == pc.StateConnected && f.srv.list[i].Active:
 		return pc.ErrBusy
@@ -427,6 +433,9 @@ func (f *fakeEngine) TestServer(_ context.Context, id, input string) (string, er
 	}
 	if test != nil {
 		return test(id, input)
+	}
+	if isEncryptedLink(input) {
+		return "", errFakeEncrypted
 	}
 	return "vless", nil
 }

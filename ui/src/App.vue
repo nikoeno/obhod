@@ -6,6 +6,8 @@ import AddServerDialog from './components/AddServerDialog.vue';
 import Icon from './components/Icon.vue';
 import LogDialog from './components/LogDialog.vue';
 import RemoveServerDialog from './components/RemoveServerDialog.vue';
+import RemoveSubscriptionDialog from './components/RemoveSubscriptionDialog.vue';
+import RenameSubscriptionDialog from './components/RenameSubscriptionDialog.vue';
 import SetupDialog from './components/SetupDialog.vue';
 import Toasts from './components/Toasts.vue';
 import type { IconName } from './lib/icons';
@@ -104,6 +106,16 @@ function closeRemove(removed: boolean): void {
   ui.removeServer = null;
   if (removed && cfg?.onDone) setTimeout(cfg.onDone, 0);
 }
+function closeRemoveSub(removed: boolean): void {
+  const cfg = ui.removeSubscription;
+  ui.removeSubscription = null;
+  if (removed && cfg?.onDone) setTimeout(cfg.onDone, 0);
+}
+function closeRename(renamed: boolean): void {
+  const cfg = ui.renameSubscription;
+  ui.renameSubscription = null;
+  if (renamed && cfg?.onDone) setTimeout(cfg.onDone, 0);
+}
 </script>
 
 <template>
@@ -143,6 +155,8 @@ function closeRemove(removed: boolean): void {
   <LogDialog v-if="ui.log" :initial="ui.log" @close="ui.log = null" />
   <AddServerDialog v-if="ui.addServer" @close="closeAdd" />
   <RemoveServerDialog v-if="ui.removeServer" :server="ui.removeServer.server" @close="closeRemove" />
+  <RemoveSubscriptionDialog v-if="ui.removeSubscription" :sub="ui.removeSubscription.sub" @close="closeRemoveSub" />
+  <RenameSubscriptionDialog v-if="ui.renameSubscription" :sub="ui.renameSubscription.sub" @close="closeRename" />
   <Toasts />
   <component :is="DevPanel" v-if="DevPanel" />
 </template>

@@ -1,0 +1,10 @@
+﻿#profile-title: Plain title
+
+#profile-update-interval: 3
+# a comment
+
+I3Byb2ZpbGUtdGl0bGU6IElubmVyIHRpdGxlCiNzdWJzY3JpcHRpb24tdXNlcmlu
+Zm86IHVwbG9hZD01OyBkb3dubG9hZD02OyB0b3RhbD0wOyBleHBpcmU9MAp0cm9q
+YW46Ly9mYWtlLXBhc3N3b3JkLTFAMTkyLjAuMi4yOjQ0Mz9zbmk9ZXhhbXBsZS5j
+b20jVHJvamFuJTIwdHdvCmh5MjovL2Zha2UtcGFzc3dvcmQtNEAxOTIuMC4yLjQ6
+NDQzP3NuaT1leGFtcGxlLmNvbSNIeTIlMjBmb3VyCg==

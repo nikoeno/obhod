@@ -65,7 +65,50 @@ export const serverErrors = {
   badName: 'The name must be 1 to 60 characters.',
   invalidFallback: 'The link or JSON is not valid.',
   unsupportedFallback: 'This kind of server is not supported.',
+  /** DELETE /servers/{id} on a subscription's server (docs/UI.md §10). */
+  subscription_managed: 'This server comes from a subscription. Remove the subscription instead.',
 } as const;
+
+/** The pasted text is an encrypted Happ link (`subscription_encrypted`, docs/UI.md §10). Nothing is stored. */
+export const subscriptionEncrypted = 'This is an encrypted Happ link. Ask your provider for the plain subscription URL.';
+
+/**
+ * Failed subscription calls (docs/UI.md §10). Fixed sentences: the app never shows the engine's text for these and
+ * never a value from the pasted address.
+ */
+export const subscriptionErrors = {
+  invalid_input: "Use the subscription's https:// address, without a user name or password.",
+  tooLong: 'The subscription URL is too long.',
+  subscription_encrypted: subscriptionEncrypted,
+  duplicate: 'This subscription is already in the list.',
+  limit_reached: 'You can add up to 5 subscriptions. Remove one first.',
+  busy: 'This subscription is already updating.',
+  busyRemove: 'This subscription cannot be removed now. Stop the app first (Stop on Home), or wait until it has finished starting or stopping.',
+  busyAny: 'The engine is busy connecting or disconnecting. Try again in a moment.',
+  not_found: 'This subscription is no longer in the list.',
+  too_large: 'The pasted text is too large.',
+  badName: 'The name must be 1 to 60 characters.',
+  badRequest: 'The engine did not accept this request.',
+  pasteFirst: 'Paste the subscription address from your provider first.',
+  generic: 'Something went wrong.',
+} as const;
+
+/**
+ * `lastError` of a subscription: why the last update failed (docs/UI.md §10). The servers of a failed update are kept.
+ * A code this version does not know gets `lastErrorUnknown`.
+ */
+export const lastErrors: Record<string, string> = {
+  network: 'Could not reach your provider. Your servers were kept.',
+  tls: 'Could not open a secure connection to your provider. Your servers were kept.',
+  http_status: 'Your provider refused the request. The subscription may have expired. Your servers were kept.',
+  too_large: 'Your provider sent more than this app accepts. Your servers were kept.',
+  blocked_address: 'The subscription points to a local or private address, which the app does not allow.',
+  encrypted: 'Your provider sent an encrypted list that only Happ can read. Ask for a plain subscription.',
+  format: 'Your provider sent a format this app cannot read. Your servers were kept.',
+  empty: 'Your provider sent an empty list. Your servers were kept.',
+  no_usable: "None of your provider's servers can be used by this app. Your servers were kept.",
+};
+export const lastErrorUnknown = 'The last update failed. Your servers were kept.';
 
 export const actions = {
   restartEngine: 'Restart engine',
@@ -84,6 +127,7 @@ export const actions = {
   restartNow: 'Restart now',
   clearView: 'Clear view',
   addServer: 'Add server',
+  addSubscription: 'Add subscription',
   makeActive: 'Make active',
   remove: 'Remove',
   cancel: 'Cancel',
@@ -204,7 +248,7 @@ export const pages = {
       language: 'Language',
     },
     detour: {
-      lead: 'Needed to open Blocked sites. The link is kept private and never shown again.',
+      lead: 'Needed to open Blocked sites. The link or subscription address is kept private and never shown again.',
       ready: 'Ready',
       missing: 'Missing',
       active: 'Active',
@@ -213,6 +257,8 @@ export const pages = {
       showAddress: 'Show address',
       hideAddress: 'Hide address',
       count: '{n} of 20 servers',
+      /** Shown once there is a subscription. */
+      subCount: '{n} of 5 subscriptions',
       switchHint: 'Switching while On restarts the connection once, about a second.',
       busyHint: 'The app is starting or stopping. Server changes are available again in a moment.',
       switching: 'Switching to {name}. The connection restarts once.',
@@ -221,10 +267,18 @@ export const pages = {
       removed: '{name} removed.',
       add: {
         title: 'Add a detour server',
-        inputLabel: 'Server link or JSON',
-        inputHelp: 'Paste the link from your provider (vless, vmess, trojan, ss, hy2, tuic) or one sing-box server object in JSON. It is checked on this computer and never shown again.',
+        inputLabel: 'Server link, subscription address or JSON',
+        inputHelp: 'Paste a link from your provider (vless, vmess, trojan, ss, hy2, tuic, socks), the https:// address of a subscription, or one sing-box server object in JSON. It is never shown again.',
         nameLabel: 'Name (optional)',
         nameHelp: 'Up to 60 characters. Without a name the app picks one.',
+        subNameHelp: "Up to 60 characters. Without a name the app uses your provider's title.",
+        /** The dialog in subscription mode (the pasted text is one https:// address). */
+        subMode: 'This is a subscription. The app will add its servers and keep them up to date.',
+        autoLabel: 'Update automatically',
+        autoDisclosure:
+          'Each update connects to your provider directly, not through the detour. Your provider sees your real address, and your internet provider can see which provider you use. Turn this off to update only when you press Refresh.',
+        subAdding: 'Adding the subscription…',
+        subTestHidden: 'A subscription cannot be checked before it is added.',
         pasteFirst: 'Paste the link or JSON from your provider first.',
         testing: 'Checking…',
         adding: 'Adding…',
@@ -237,6 +291,57 @@ export const pages = {
         body: 'It is deleted from this computer and cannot be shown again. To use it later, add the link again.',
         activeTitle: 'Stop first',
         activeBody: 'This server is in use. Stop the app first (Stop on Home), then remove it.',
+      },
+      /** Subscription groups in the server list (docs/UI.md §5.4). */
+      sub: {
+        listLabel: 'Subscriptions',
+        serversCount: { one: '{n} server', other: '{n} servers' },
+        expand: 'Show the servers of {name}',
+        collapse: 'Hide the servers of {name}',
+        updating: 'Updating…',
+        refresh: 'Refresh',
+        refreshLabel: 'Refresh {name}',
+        rename: 'Rename',
+        renameLabel: 'Rename {name}',
+        remove: 'Remove subscription',
+        removeLabel: 'Remove subscription {name}',
+        autoLabel: 'Update automatically',
+        autoOff: 'Automatic updates off',
+        nextUpdate: 'Next update {when}',
+        updated: 'Updated {ago}',
+        updatedNever: 'Not updated yet',
+        usageOf: 'Used {used} of {total}',
+        usageUnlimited: 'Used {used}, no limit',
+        usageNone: 'Usage not reported',
+        expires: 'Expires on {date}',
+        expired: 'Expired on {date}',
+        noExpiry: 'No expiry date',
+        lastErrorTitle: 'The last update did not work',
+        noServers: 'No servers yet.',
+        unknownGroup: 'Subscription',
+        stale: 'No longer offered',
+        staleLine: 'Your provider no longer lists this server. It stays while you use it and goes away at the next update after you switch.',
+        skipped: { one: '{n} server was skipped: {parts}.', other: '{n} servers were skipped: {parts}.' },
+        skipUnsupported: { one: '{n} needs a feature this app does not have yet', other: '{n} need a feature this app does not have yet' },
+        skipInvalid: { one: '{n} could not be read', other: '{n} could not be read' },
+        skipDuplicate: { one: '{n} was already in the list', other: '{n} were already in the list' },
+        skipTruncated: { one: '{n} over the limit of 100', other: '{n} over the limit of 100' },
+        addedToast: 'Adding the subscription…',
+        updatedToast: '{name} updated: {servers}.',
+        refreshingToast: 'Updating {name}…',
+        removedToast: '{name} removed.',
+        renamedToast: 'Renamed to {name}.',
+        autoOnToast: 'Automatic updates are on for {name}.',
+        autoOffToast: 'Automatic updates are off for {name}.',
+        removeTitle: 'Remove {name}?',
+        removeBody: 'Remove this subscription and its {servers}? They are deleted from this computer. To use them again, add the subscription again.',
+        removeBodyNone: 'Remove this subscription? It is deleted from this computer. To use it again, add it again.',
+        removeActiveTitle: 'Stop first',
+        removeActiveBody: 'A server of this subscription is in use. Stop the app first (Stop on Home), then remove the subscription.',
+        renameTitle: 'Rename the subscription',
+        renameField: 'Name',
+        renameHelp: "Up to 60 characters. Leave it empty to use your provider's title.",
+        save: 'Save',
       },
       proxy: 'Extra proxy (optional)',
       proxyHint: 'Sites on the "Via proxy" path go through it. Not available yet.',
@@ -335,6 +440,16 @@ export const pages = {
     title: 'Help',
     howItWorks: 'How it works',
     howItWorksText: 'Press Start once. The app checks each site and picks one of three paths for it by itself. You do not need to set anything up.',
+    /** Help rows about subscription addresses (Settings → Detour server → Add server). */
+    subscriptions: {
+      title: 'Subscriptions',
+      rows: [
+        { term: 'What it is', text: "A subscription is the https:// address your provider gives you for its whole server list. Paste it in Add server. The app adds the servers it can use and updates them without changing the one in use. Your servers stay if an update fails." },
+        { term: 'Updates', text: 'Updates go straight to your provider, not through the detour, so your provider sees your real address. Turn Update automatically off to update only when you press Refresh.' },
+        { term: 'Not supported', text: 'Encrypted Happ links (happ://crypt) and encrypted lists: ask your provider for the plain address. Settings, routing and fallback addresses that a provider sends are ignored. JSON and Clash lists, and servers that need XHTTP or mKCP, are skipped.' },
+        { term: 'Removing', text: 'Servers of a subscription cannot be removed one by one. Remove the subscription; stop the app first if one of its servers is in use.' },
+      ],
+    },
     logs: 'Logs and diagnostics',
     recovery: 'If the internet stops working',
     setupDialog: 'Run these commands once in a terminal, then press Start again. The app never runs them itself.',

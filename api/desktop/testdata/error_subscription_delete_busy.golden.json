@@ -1,0 +1,4 @@
+{
+  "error": "One of this subscription's servers is in use, or the engine is busy connecting or disconnecting. Try again in a moment.",
+  "code": "busy"
+}

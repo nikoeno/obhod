@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -300,5 +301,58 @@ func TestRouteTypesSurviveYAML(t *testing.T) {
 	cfg, err := ParseConfig(strings.NewReader("checker:\n  unknowndefault: tunnel\n"))
 	if err != nil || cfg.Checker.UnknownDefault != route.Tunnel {
 		t.Fatalf("err %v, default %q", err, cfg.Checker.UnknownDefault)
+	}
+}
+
+// subscriptions: (docs/tasks/09-happ-subscriptions.md M5): defaults, YAML keys and the bounds of Validate.
+func TestSubscriptionsConfig(t *testing.T) {
+	def := DefaultConfig().Subscriptions
+	if def != DefaultSubscriptionsConfig() || def.DefaultInterval != 24*time.Hour || def.MinInterval != time.Hour ||
+		def.FetchTimeout != 30*time.Second || def.StartupDelay != [2]time.Duration{time.Minute, 5 * time.Minute} {
+		t.Fatalf("defaults = %+v", def)
+	}
+	if got := (SubscriptionsConfig{}).WithDefaults(); got != def {
+		t.Errorf("zero fields do not take the defaults: %+v", got)
+	}
+	cfg, err := ParseConfig(strings.NewReader("subscriptions:\n  default_interval: 2h\n  min_interval: 1m\n  fetch_timeout: 5s\n  startup_delay: [0s, 10s]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SubscriptionsConfig{DefaultInterval: 2 * time.Hour, MinInterval: time.Minute, FetchTimeout: 5 * time.Second, StartupDelay: [2]time.Duration{0, 10 * time.Second}}
+	if cfg.Subscriptions != want {
+		t.Errorf("parsed %+v, want %+v", cfg.Subscriptions, want)
+	}
+	// A partial block keeps the other defaults.
+	cfg, err = ParseConfig(strings.NewReader("subscriptions:\n  min_interval: 30m\n"))
+	if err != nil || cfg.Subscriptions.MinInterval != 30*time.Minute || cfg.Subscriptions.DefaultInterval != 24*time.Hour {
+		t.Errorf("partial: %+v, %v", cfg.Subscriptions, err)
+	}
+	for name, c := range map[string]struct {
+		yaml string
+		want string
+	}{
+		"min negative":        {"min_interval: -1h", "min_interval"},
+		"min over default":    {"min_interval: 25h", "min_interval"},
+		"default over 168h":   {"default_interval: 169h", "default_interval"},
+		"fetch timeout short": {"fetch_timeout: 500ms", "fetch_timeout"},
+		"fetch timeout long":  {"fetch_timeout: 3m", "fetch_timeout"},
+		"startup reversed":    {"startup_delay: [5m, 1m]", "startup_delay"},
+		"startup negative":    {"startup_delay: [-1s, 1m]", "startup_delay"},
+		"startup over 1h":     {"startup_delay: [0s, 61m]", "startup_delay"},
+		"unknown key":         {"interval: 1h", "interval"},
+		"not a duration":      {"fetch_timeout: soon", "time.Duration"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseConfig(strings.NewReader("subscriptions:\n  " + c.yaml + "\n"))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, c.want)
+			}
+		})
+	}
+	// The edges are allowed.
+	for _, y := range []string{"default_interval: 168h", "min_interval: 24h", "fetch_timeout: 1s", "fetch_timeout: 2m", "startup_delay: [1h, 1h]"} {
+		if _, err := ParseConfig(strings.NewReader("subscriptions:\n  " + y + "\n")); err != nil {
+			t.Errorf("%s: %v", y, err)
+		}
 	}
 }

@@ -3,16 +3,19 @@
 // (writing app.yaml from the UI is an open question, docs/UI.md section 12).
 import { computed, onMounted, reactive, ref, useId, watch } from 'vue';
 import { actions, pages } from '../../design/copy';
-import type { Server, Version } from '../backend/types';
+import type { Server, Subscription, Version } from '../backend/types';
 import Tabs from '../components/Tabs.vue';
 import { choices, desyncErrorText, panelState, selectedId, siteCountText, siteCounts, statusView, outcomeText, triedLines } from '../lib/desyncModel';
+import { subscriptionErrorText } from '../lib/errors';
+import { fill } from '../lib/format';
 import { problemViews } from '../lib/problems';
+import { countsLine, expiryLine, groupError, groupServers, isExpired, isOpen, MAX_SUBSCRIPTIONS, nextLine, serverRow, serversCountText, updatedLine, usageLine, type ServerGroup } from '../lib/subscriptionModel';
 import { loadSetting, saveSetting } from '../lib/settings';
 import { hostPort, MAX_SERVERS, protocolName, serverErrorText, serverNote, serversLocked, serverText } from '../lib/serverText';
 import { toast } from '../lib/toast';
 import { route } from '../router';
 import { useStore } from '../store';
-import { confirmRemoveServer, showAddServerDialog } from '../ui';
+import { confirmRemoveServer, confirmRemoveSubscription, showAddServerDialog, showRenameSubscription } from '../ui';
 
 const store = useStore();
 const S = store.S;
@@ -45,11 +48,50 @@ function persist(key: keyof typeof general): void {
 // ---------- detour server ----------
 const revealed = reactive(new Set<string>());
 const pendingId = ref<string | null>(null);
-const list = computed(() => S.servers);
-const active = computed(() => list.value.find((x) => x.active));
+const ts = t.detour.sub;
+// Manual servers first, then one group per subscription (docs/UI.md 5.4). The "N of 20 servers" count is the manual ones.
+const grouped = computed(() => groupServers(S.servers, S.subscriptions));
+const list = computed(() => grouped.value.manual);
+const active = computed(() => S.servers.find((x) => x.active));
+const nothing = computed(() => !S.servers.length && !S.subscriptions.length);
 const locked = computed(() => serversLocked(S.engineDown, S.state));
-const full = computed(() => list.value.length >= MAX_SERVERS);
+// A subscription can still be added when the manual list is full, and the other way round.
+const full = computed(() => list.value.length >= MAX_SERVERS && S.subscriptions.length >= MAX_SUBSCRIPTIONS);
 const note = computed(() => serverNote({ engineDown: S.engineDown, state: S.state, count: list.value.length }));
+const subCount = computed(() => (S.subscriptions.length ? fill(t.detour.subCount, { n: S.subscriptions.length }) : ''));
+// Groups the user opened or closed by hand; the others follow "holds the active server".
+const chosen = reactive(new Map<string, boolean>());
+const opened = (g: ServerGroup): boolean => isOpen(g, chosen);
+function toggleGroup(g: ServerGroup): void {
+  chosen.set(g.key, !opened(g));
+}
+const groupName = (g: ServerGroup): string => g.sub?.name ?? ts.unknownGroup;
+const refreshing = reactive(new Set<string>());
+
+async function refreshSub(sub: Subscription): Promise<void> {
+  if (refreshing.has(sub.id) || sub.state === 'updating') return;
+  refreshing.add(sub.id);
+  try {
+    await store.refreshSubscription(sub.id);
+    toast(fill(ts.refreshingToast, { name: sub.name }));
+  } catch (e) {
+    toast(subscriptionErrorText(e as { code?: string }, 'refresh'));
+  } finally {
+    refreshing.delete(sub.id);
+  }
+}
+
+async function setAuto(sub: Subscription, ev: Event): Promise<void> {
+  const box = ev.target as HTMLInputElement;
+  const on = box.checked;
+  try {
+    await store.editSubscription(sub.id, { autoUpdate: on });
+    toast(fill(on ? ts.autoOnToast : ts.autoOffToast, { name: sub.name }));
+  } catch (e) {
+    box.checked = sub.autoUpdate; // the switch follows what the engine has
+    toast(subscriptionErrorText(e as { code?: string }, 'edit'));
+  }
+}
 
 function toggleReveal(id: string): void {
   if (revealed.has(id)) revealed.delete(id);
@@ -230,8 +272,8 @@ watch(
         </div>
 
         <p v-if="!S.serversLoaded" class="empty">{{ S.engineDown ? 'The engine is not running.' : actions.loading }}</p>
-        <p v-else-if="!list.length" class="empty">{{ t.detour.none }}</p>
-        <ul v-else class="servers" aria-label="Detour servers">
+        <p v-else-if="nothing" class="empty">{{ t.detour.none }}</p>
+        <ul v-if="S.serversLoaded && list.length" class="servers" aria-label="Detour servers">
           <li v-for="x in list" :key="x.id" class="server">
             <div class="server-main">
               <div class="server-name">
@@ -272,9 +314,132 @@ watch(
           </li>
         </ul>
 
+        <div v-if="S.serversLoaded && grouped.groups.length" class="subs" role="list" :aria-label="ts.listLabel">
+          <section v-for="g in grouped.groups" :key="g.key" class="sub" role="listitem" :aria-labelledby="`${uid}-sub-${g.key}`">
+            <div class="sub-head">
+              <h3 :id="`${uid}-sub-${g.key}`" class="sub-title">
+                <button
+                  class="sub-toggle"
+                  type="button"
+                  :aria-expanded="opened(g)"
+                  :aria-controls="`${uid}-subbody-${g.key}`"
+                  :aria-label="fill(opened(g) ? ts.collapse : ts.expand, { name: groupName(g) })"
+                  @click="toggleGroup(g)"
+                >
+                  <span :class="['chev', { open: opened(g) }]" aria-hidden="true"></span>
+                  <span class="sub-name">{{ groupName(g) }}</span>
+                </button>
+              </h3>
+              <span class="muted small">{{ serversCountText(g.servers.length) }}</span>
+              <span v-if="g.hasActive" class="pill ok">{{ t.detour.active }}</span>
+              <span v-if="g.sub?.state === 'updating'" class="pill idle" role="status">{{ ts.updating }}</span>
+              <span class="grow"></span>
+              <button
+                v-if="g.sub"
+                class="btn small"
+                type="button"
+                :aria-label="fill(ts.refreshLabel, { name: g.sub.name })"
+                :disabled="S.engineDown || g.sub.state === 'updating' || refreshing.has(g.sub.id)"
+                @click="refreshSub(g.sub)"
+              >{{ g.sub.state === 'updating' ? ts.updating : ts.refresh }}</button>
+            </div>
+            <template v-if="g.sub">
+              <p class="muted small sub-meta">
+                <span>{{ usageLine(g.sub.usage) }}</span>
+                <span v-if="g.sub.usage" :class="{ 'warn-text': isExpired(g.sub.usage) }">{{ expiryLine(g.sub.usage) }}</span>
+                <span v-if="g.sub.state !== 'updating'">{{ updatedLine(g.sub) }}</span>
+                <span v-if="nextLine(g.sub)">{{ nextLine(g.sub) }}</span>
+              </p>
+              <p v-if="groupError(g.sub)" class="sub-error" role="status">
+                <strong>{{ ts.lastErrorTitle }}.</strong> {{ groupError(g.sub) }}
+              </p>
+            </template>
+            <div v-if="opened(g)" :id="`${uid}-subbody-${g.key}`" class="sub-body">
+              <template v-if="g.sub">
+                <div class="row wrap sub-tools">
+                  <span class="muted small">
+                    <span v-if="revealed.has('sub-' + g.sub.id)" class="tech">{{ g.sub.host }}</span>
+                    <template v-else>{{ t.detour.addressHidden }}</template>
+                  </span>
+                  <button
+                    class="link"
+                    type="button"
+                    :aria-expanded="revealed.has('sub-' + g.sub.id)"
+                    :aria-label="`${revealed.has('sub-' + g.sub.id) ? t.detour.hideAddress : t.detour.showAddress} of ${g.sub.name}`"
+                    @click="toggleReveal('sub-' + g.sub.id)"
+                  >{{ revealed.has('sub-' + g.sub.id) ? t.detour.hideAddress : t.detour.showAddress }}</button>
+                  <button class="btn small" type="button" :aria-label="fill(ts.renameLabel, { name: g.sub.name })" :disabled="S.engineDown" @click="showRenameSubscription(g.sub)">{{ ts.rename }}</button>
+                  <button
+                    class="btn small danger"
+                    type="button"
+                    :aria-label="fill(ts.removeLabel, { name: g.sub.name })"
+                    :disabled="locked"
+                    @click="confirmRemoveSubscription(g.sub, () => focusId(`${uid}-add`))"
+                  >{{ ts.remove }}</button>
+                </div>
+                <div class="sub-auto">
+                  <div class="row">
+                    <input
+                      :id="`${uid}-auto-${g.sub.id}`"
+                      type="checkbox"
+                      role="switch"
+                      class="switch"
+                      :checked="g.sub.autoUpdate"
+                      :disabled="S.engineDown"
+                      :aria-describedby="`${uid}-autoh-${g.sub.id}`"
+                      @change="setAuto(g.sub, $event)"
+                    />
+                    <label :for="`${uid}-auto-${g.sub.id}`">{{ ts.autoLabel }}</label>
+                  </div>
+                  <p :id="`${uid}-autoh-${g.sub.id}`" class="muted small">{{ t.detour.add.autoDisclosure }}</p>
+                </div>
+                <p v-if="countsLine(g.sub.counts)" class="muted small">{{ countsLine(g.sub.counts) }}</p>
+              </template>
+              <p v-if="!g.servers.length" class="muted small">{{ ts.noServers }}</p>
+              <ul v-else class="servers sub-servers" :aria-label="groupName(g)">
+                <li v-for="x in g.servers" :key="x.id" :class="['server', { stale: serverRow(x).stale }]">
+                  <div class="server-main">
+                    <div class="server-name">
+                      <span>{{ x.name }}</span>
+                      <span v-if="x.active" class="pill ok">{{ t.detour.active }}</span>
+                      <span v-if="serverRow(x).stale" class="pill idle">{{ ts.stale }}</span>
+                    </div>
+                    <div class="muted small">
+                      {{ protocolName(x.protocol) }} ·
+                      <span v-if="revealed.has(x.id)" class="tech">{{ hostPort(x) }}</span>
+                      <template v-else>{{ t.detour.addressHidden }}</template>
+                    </div>
+                    <div v-if="serverRow(x).stale" class="muted small">{{ ts.staleLine }}</div>
+                  </div>
+                  <div class="server-actions">
+                    <button
+                      class="link"
+                      type="button"
+                      :aria-expanded="revealed.has(x.id)"
+                      :aria-label="`${revealed.has(x.id) ? t.detour.hideAddress : t.detour.showAddress} of ${x.name}`"
+                      @click="toggleReveal(x.id)"
+                    >{{ revealed.has(x.id) ? t.detour.hideAddress : t.detour.showAddress }}</button>
+                    <button
+                      v-if="!x.active"
+                      :id="`${uid}-use-${x.id}`"
+                      class="btn small"
+                      type="button"
+                      :aria-label="`${actions.makeActive}: ${x.name}`"
+                      :disabled="locked || pendingId === x.id"
+                      @click="makeActive(x)"
+                    >{{ pendingId === x.id ? 'Switching…' : actions.makeActive }}</button>
+                    <!-- No Remove here: a subscription's server returns at the next update; the group's Remove subscription is the way. -->
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </section>
+        </div>
+
         <div class="row gap wrap">
           <button :id="`${uid}-add`" class="btn primary" type="button" :disabled="locked || full || !S.serversLoaded" :aria-describedby="`${uid}-note`" @click="showAddServerDialog(onAdded)">{{ actions.addServer }}</button>
           <span class="muted small">{{ serverText.count(list.length) }}</span>
+          <span v-if="subCount" class="muted small">{{ subCount }}</span>
         </div>
         <p :id="`${uid}-note`" class="muted small" aria-live="polite">{{ note }}</p>
 

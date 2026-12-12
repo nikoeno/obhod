@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -222,4 +224,67 @@ func thirdParty(name string) (string, error) {
 		return "", fmt.Errorf("lab: %s missing (run `make fetch`): %w", p, err)
 	}
 	return p, nil
+}
+
+// linkOverride changes a share link built from the VPS's client parameters. A zero field keeps the
+// VPS's value; Query entries replace (or, with an empty value, drop) the default query parameters.
+type linkOverride struct {
+	UUID  string
+	Host  string
+	Port  uint16
+	Query map[string]string
+}
+
+// vlessLink is a VLESS+Reality share link to the VPS's inbound (the form providers hand out):
+// vless://<uuid>@<host>:<port>?<query>#<name>. Query parameters are sorted, so equal inputs give
+// equal links.
+func (p vpsParams) vlessLink(name string, o linkOverride) string {
+	q := map[string]string{
+		"encryption": "none", "flow": p.Flow, "security": "reality", "sni": p.ServerName,
+		"fp": "chrome", "pbk": p.PublicKey, "sid": p.ShortID, "type": "tcp",
+	}
+	for k, v := range o.Query {
+		if v == "" {
+			delete(q, k)
+		} else {
+			q[k] = v
+		}
+	}
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var qs []string
+	for _, k := range keys {
+		qs = append(qs, k+"="+url.QueryEscape(q[k]))
+	}
+	uuid, host, port := p.UUID, p.Addr.String(), p.VLESSPort
+	if o.UUID != "" {
+		uuid = o.UUID
+	}
+	if o.Host != "" {
+		host = o.Host
+	}
+	if o.Port != 0 {
+		port = o.Port
+	}
+	return fmt.Sprintf("vless://%s@%s:%d?%s#%s", uuid, host, port, strings.Join(qs, "&"), url.PathEscape(name))
+}
+
+// socksLink is a SOCKS5 share link to the VPS's SOCKS inbound: socks://<user>:<password>@<host>:<port>#<name>.
+func (p vpsParams) socksLink(name string, o linkOverride) string {
+	host, port := p.Addr.String(), p.SOCKSPort
+	if o.Host != "" {
+		host = o.Host
+	}
+	if o.Port != 0 {
+		port = o.Port
+	}
+	return fmt.Sprintf("socks://%s:%s@%s:%d#%s", url.PathEscape(p.SOCKSUser), url.PathEscape(p.SOCKSPass), host, port, url.PathEscape(name))
+}
+
+// shareLinks are the share links of the VPS's two inbounds, VLESS+Reality first.
+func (p vpsParams) shareLinks() []string {
+	return []string{p.vlessLink("lab-vless", linkOverride{}), p.socksLink("lab-socks", linkOverride{})}
 }

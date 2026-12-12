@@ -1,0 +1,4 @@
+counts: {"servers":2,"skippedUnsupported":0,"skippedInvalid":0,"skippedDuplicate":0,"truncated":0,"ignored":3}
+servers:
+{"protocol":"trojan","host":"192.0.2.2","port":443,"engine":"singbox","name":"Trojan two","outbound":{"password":"fake-password-1","server":"192.0.2.2","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"type":"trojan"}}
+{"protocol":"shadowsocks","host":"192.0.2.3","port":8388,"engine":"singbox","name":"SS three","outbound":{"method":"aes-256-gcm","password":"fake-password-3","server":"192.0.2.3","server_port":8388,"type":"shadowsocks"}}

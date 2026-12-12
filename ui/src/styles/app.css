@@ -328,6 +328,32 @@ textarea.field { resize: vertical; min-height: 96px; }
 .server-main { flex: 1 1 220px; min-width: 0; }
 .server-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; overflow-wrap: anywhere; }
 .server-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Subscription groups in the server list */
+.subs { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.sub { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; }
+.sub-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.sub-title { margin: 0; font-size: 1rem; min-width: 0; }
+.sub-toggle {
+  font: inherit; font-weight: 600; color: var(--text); background: none; border: 0; padding: 4px 6px 4px 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; text-align: left; border-radius: 6px; max-width: 100%;
+}
+.sub-toggle:hover .sub-name { text-decoration: underline; }
+.sub-name { overflow-wrap: anywhere; }
+.chev { width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); flex: none; transition: transform .15s; }
+.chev.open { transform: rotate(45deg); }
+.sub-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 4px 0 0; }
+.sub-meta .warn-text { color: var(--warn-text); background: var(--warn-bg); border-radius: 4px; padding: 0 6px; }
+.sub-error { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--warn-text); }
+.sub-body { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+.sub-tools { gap: 8px 12px; margin: 4px 0 8px; }
+.sub-auto { margin: 4px 0 8px; }
+.sub-auto label { cursor: pointer; font-weight: 600; }
+.sub-auto p { margin: 4px 0 0; }
+.sub-body > p { margin: 6px 0; }
+.sub-servers { margin: 4px 0 0; }
+.sub-servers .server:last-child { border-bottom: 0; }
+.server.stale .server-name > span:first-child { color: var(--muted); }
+.sub-mode { margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); }
 .setup-card { background: var(--card); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 16px; }
 .setup-card h2 { margin-top: 0; }
 .setup-card p { margin: 6px 0; }

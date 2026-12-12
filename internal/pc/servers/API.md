@@ -10,7 +10,7 @@
 | Children | – |
 | Uses libs | – |
 | Build tags | – |
-| Status | implemented (ADR 0004 milestone 4; contract approved by the human 2026-10-31, decisions 12-23 in `api/desktop/API.md`) |
+| Status | implemented (ADR 0004 milestone 4; contract approved by the human 2026-10-31, decisions 12-23 in `api/desktop/API.md`); subscriptions (`ParseList`, `socks://`, `subscriptions.json`, `ApplySubscription`): implemented 2026-11-08 (`docs/tasks/09-happ-subscriptions.md` M2-M3, contract below, decisions 45-53); wiring in `internal/pc`: implemented 2026-11-08 (M5) |
 
 ## Responsibility
 
@@ -117,7 +117,7 @@ Share links (own parsers, standard library only; no URL library, so a malformed 
 
 Raw JSON: one object with a supported `type`; its `tag` is dropped. Keys that could take traffic around the app's routing are rejected at any depth (decision 23): `detour`, `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `netns`, `network_strategy`, `network_type`, `fallback_network_type`. Shape limits: at most 6 levels and 500 values.
 
-Subscription URLs are not part of v1. The input exists only in memory, in the request and in the stored file; this module never logs.
+Subscription URLs are not part of v1 of `Parse` (one link per call); `ParseList` and the subscription store are in "Subscriptions" below. The input exists only in memory, in the request and in the stored file; this module never logs.
 
 ### Validation (in this order)
 
@@ -131,6 +131,193 @@ Subscription URLs are not part of v1. The input exists only in memory, in the re
 ### Names
 
 Default name: the link's fragment (cleaned, cut to 60 characters), else `Server N` (N = count + 1, skipping names in use).
+
+## Subscriptions
+
+Status: **implemented** (M2 and M3, 2026-11-08). Contract of `docs/tasks/09-happ-subscriptions.md` M1 (2026-11-08), approved with decisions 45-53 in `api/desktop/API.md` (the plan's D1-D9). `ParseList` and `socks://` are M2; the store additions are M3. Everything above stays as it is: these are additions. `internal/pc` calls them since M5 (2026-11-08).
+
+The module stays pure and offline: `internal/pc/subfetch` downloads the body, `internal/pc` runs the dry run, and this module parses the body and stores the result. It still imports no sibling.
+
+### Public API additions
+
+```go
+package servers
+
+const (
+    MaxSubscriptions       = 5       // decision 47
+    MaxSubscriptionServers = 100     // per subscription, after duplicates are removed
+    MaxListBytes           = 1 << 20 // a body for ParseList
+    MaxURLBytes            = 2 << 10 // a stored subscription URL
+    // MaxServers (20) now counts manual servers only; subscription servers have their own limit.
+)
+
+// Server gains two fields (additive; zero values for every existing server).
+type Server struct {
+    // ... the fields above ...
+    Subscription string // id of the owning subscription; "" for a manual server
+    Stale        bool   // only for a subscription server: gone from the last response but active (decision 50)
+}
+
+// ParseList is pure: a fetched subscription body -> the usable servers and counts.
+// Errors: ErrTooLarge (over MaxListBytes), ErrFormat (JSON, Clash YAML, HTML, base64 that does
+// not decode to text, binary), ErrEmpty (no line at all after decoding). Zero usable servers with
+// some lines is not an error: the caller sees len(Servers) == 0 and the counts.
+func ParseList(body []byte) (List, error)
+
+type List struct {
+    Servers []Parsed          // in body order, duplicates removed by identity, at most MaxSubscriptionServers
+    Meta    map[string]string // "#name: value" body lines for profile-title, subscription-userinfo and
+                              // profile-update-interval only (lowercase names, raw values); subfetch.ParseMeta reads them
+    Counts  Counts
+}
+
+// Counts never holds line text, so no error or log line built from it can quote one.
+type Counts struct {
+    Servers            int // usable servers (len(List.Servers), or stored after ApplySubscription)
+    SkippedUnsupported int // a known link this version cannot use (Xray-only transport, unknown scheme, happ://crypt)
+    SkippedInvalid     int // a malformed link; pc adds the servers that failed the dry run
+    SkippedDuplicate   int // same identity earlier in the list; ApplySubscription adds those owned by a manual server or another subscription
+    Truncated          int // usable servers past MaxSubscriptionServers
+    Ignored            int // happ://routing/* lines and other provider directives (never applied)
+}
+
+// Subscription is the stored, non-secret summary. It never has the URL.
+type Subscription struct {
+    ID            string    // 16 hex characters, RandomID
+    Name          string    // user's name, else profile-title, else "Subscription N"
+    NameSet       bool      // the user chose the name; a profile-title never replaces it
+    Host          string    // the URL's host name, for display behind a reveal (decision 17)
+    AddedAt       time.Time
+    AutoUpdate    bool      // default true (decision 48)
+    IntervalHours int       // from profile-update-interval as stored (0 = not sent); pc clamps it
+    Usage         *Usage    // nil when the provider sent none
+    LastAttemptAt time.Time // zero = never
+    LastSuccessAt time.Time // zero = never
+    LastError     string    // "" or a lastError code (api/desktop/API.md); set by RecordAttempt
+    Counts        Counts    // of the last successful refresh
+}
+type Usage struct {
+    Upload, Download, Total int64     // bytes; Total 0 = unlimited
+    Expire                  time.Time // zero = no expiry
+}
+
+// Update is what a successful refresh records besides the servers.
+type Update struct {
+    At            time.Time
+    Title         string // profile-title after Merge; used as Name unless NameSet
+    IntervalHours int
+    Usage         *Usage
+    Counts        Counts // ParseList's counts plus pc's dry-run failures
+}
+
+// ApplyResult says what ApplySubscription changed.
+type ApplyResult struct {
+    Added, Updated, Removed, Unchanged int
+    StaleMarked   int    // active servers kept with Stale (at most 1: one active server)
+    ActiveChanged bool   // the active server's stored outbound was replaced: pc must re-apply it
+    Counts        Counts // as stored (SkippedDuplicate includes cross-owner duplicates)
+}
+
+func (s *Store) Subscriptions() ([]Subscription, error)            // oldest first, never nil
+func (s *Store) GetSubscription(id string) (Subscription, error)
+func (s *Store) SubscriptionURL(id string) (string, error)         // for pc only; the gateway never gets it
+// AddSubscription stores a new subscription with no servers. rawURL must already pass
+// subfetch.CheckURL (pc calls it); here only its length and an exact-match duplicate are checked.
+func (s *Store) AddSubscription(rawURL, name string, autoUpdate bool) (Subscription, error) // ErrInvalidInput, ErrDuplicate, ErrSubscriptionLimit
+func (s *Store) EditSubscription(id string, name *string, autoUpdate *bool) (Subscription, error) // nil = unchanged; "" = clear the user's name (back to the provider's title, else "Subscription N")
+// Changed reports, per entry of list, whether it is new or its settings differ from the stored
+// server of the same identity in this subscription: only those need the dry run. Lock-free read.
+func (s *Store) Changed(subID string, list []Parsed) []bool
+// ApplySubscription commits a refresh atomically (see the matching table). checked are the
+// servers that are unchanged or passed the dry run. A subscription deleted meanwhile is ErrNotFound.
+func (s *Store) ApplySubscription(subID string, checked []Parsed, u Update) (ApplyResult, error)
+// RecordAttempt stores a failed refresh: LastAttemptAt and LastError only; servers untouched.
+func (s *Store) RecordAttempt(subID string, at time.Time, code string) error
+// DeleteSubscription removes the subscription and all its servers. If one of them is active the
+// mark is cleared (pc refuses that while connected) and its id is returned in activeRemoved.
+func (s *Store) DeleteSubscription(id string) (activeRemoved string, err error)
+// PutOutbound replaces the stored <id>.json without a dry run: pc's rollback only (internal/pc/API.md).
+func (s *Store) PutOutbound(id string, outbound json.RawMessage) error
+
+var (
+    ErrEncrypted         error // Parse: a happ://crypt* link; fixed sentence asking for the plain subscription URL
+    ErrFormat            error // ParseList: not a share-link list
+    ErrEmpty             error // ParseList: nothing in the body
+    ErrManaged           error // Delete: the server belongs to a subscription (decision 49)
+    ErrSubscriptionLimit error // AddSubscription: MaxSubscriptions stored
+)
+```
+
+`Delete(id)` of a server whose `Subscription` is not `""` returns `ErrManaged` and changes nothing; the whole subscription is removed with `DeleteSubscription` instead. `Add` and `Test` are unchanged for manual servers (`Add` refuses a link whose identity already belongs to a subscription with `ErrDuplicate`, as for any stored server).
+
+### `socks://` and `socks5://` (M2)
+
+| Scheme | Notes |
+|---|---|
+| `socks://`, `socks5://` | `[user:password@]host:port#name` (user info percent-encoded, or `base64(user:password)` as v2rayN writes it); becomes a sing-box `socks` outbound, `version: "5"`. No port is `ErrInvalidInput`. `socks4`/`socks4a` and TLS options are `ErrUnsupportedProtocol` |
+
+`socks` joins `supportedTypes` (raw JSON `type: socks` is accepted too) and `credentialOf` (the credential is `user:password`, empty without auth), so `identity()` and duplicates work as for the other protocols. `Server.Protocol` is `socks`.
+
+`Parse` of a `happ://crypt`, `happ://crypt2`, `happ://crypt3` (any `happ://crypt*`) link returns `ErrEncrypted` with the fixed sentence "This is an encrypted Happ link. Ask your provider for the plain subscription URL." No key extraction is ever attempted (task out-of-scope table).
+
+### `ParseList`
+
+Pure, with no file, network or process access. In this order:
+
+1. Over `MaxListBytes`: `ErrTooLarge`. Strip a UTF-8 BOM. Leading blank space only: `ErrEmpty`.
+2. Format detection on the first non-blank characters: `[` or `{` (JSON), a line `proxies:` (Clash YAML), `<` (HTML or XML), or invalid UTF-8 / NUL bytes (binary): `ErrFormat`.
+3. Plain text if the first non-blank line that does not start with `#` contains `://`. Otherwise the leading blank and `#` lines are read as metadata (step 5), and the rest of the body (line breaks and spaces removed) is decoded as base64 in the standard and URL alphabets, with or without padding; a rest that does not decode (a `#` line inside it included), or decodes to something that fails step 2, is `ErrFormat`. Metadata lines inside the decoded text count too; for a name in both, the plain line before the body wins.
+4. Split on `\n` and `\r\n`; trim each line; skip blank lines. A line over `MaxInputBytes` (32 KiB) is counted as `SkippedInvalid` without being parsed.
+5. `#name: value` lines: the three metadata names go to `List.Meta` (the first value of each wins); other `#` lines are comments. `happ://routing/*` lines and other `happ://` directives (except `happ://crypt*`) count as `Ignored` and are never applied.
+6. Every other line goes through `Parse`. `ErrUnsupportedProtocol` and `ErrEncrypted` count as `SkippedUnsupported`, every other error as `SkippedInvalid`; a bad line never fails the rest.
+7. Duplicates by `identity()` (the first one wins) count as `SkippedDuplicate`; the first `MaxSubscriptionServers` (100) usable servers are kept, the rest count as `Truncated`.
+
+`List` holds no line text, and `ParseList` errors are fixed sentences, so nothing from the body can reach an error.
+
+### Storage additions
+
+- `<dir>/subscriptions.json`, 0600, atomic (temp file and rename): `{ "subscriptions": [ { "id", "url", "name", "nameSet", "host", "addedAt", "autoUpdate", "intervalHours", "usage", "lastAttemptAt", "lastSuccessAt", "lastError", "counts", "title" } ] }` (`title`: the provider's `profile-title` of the last successful refresh, `omitempty`; the name goes back to it when the user clears theirs). **The only file that holds the URL** (rule 4 of the task's Design: the URL is a secret). Missing = no subscriptions; corrupt = an error from `New` (never silently reset), like the index.
+- `index.json` gains two fields per server: `"subscription": "<id>"` (`omitempty`) and `"stale": true` (`omitempty`). An index written today loads unchanged and every existing server stays manual. Servers still have no secret in the index.
+- `New` also removes `<id>.json` files the index does not name (orphans of an interrupted refresh or delete), but only after the index has loaded successfully; a corrupt index removes nothing. A server whose `subscription` id is not in `subscriptions.json` is loaded as a manual server (it can then be removed normally).
+- Limits: at most `MaxSubscriptions` (5) subscriptions (`ErrSubscriptionLimit`), at most `MaxSubscriptionServers` (100) servers each (more are cut by `ParseList` and counted), at most `MaxServers` (20) manual servers (unchanged; subscription servers do not count toward it), URL at most `MaxURLBytes` (2 KiB).
+- The same URL (byte-for-byte, after trimming spaces) twice is `ErrDuplicate`.
+
+### `ApplySubscription`: matching
+
+Matched by `identity()` (protocol, host, port, credential) against all stored servers:
+
+| Case | Result |
+|---|---|
+| Same identity in this subscription, same settings | Keep the id; update the name (from the link fragment, else the existing name); `Unchanged` |
+| Same identity in this subscription, changed settings | Keep the id; replace `<id>.json`; `Updated`; `ActiveChanged` when it is the active server |
+| New identity | Add with a new id; `Added` |
+| Same identity as a manual server or another subscription's server | Leave the owner alone; count as `SkippedDuplicate` |
+| Stored in this subscription, gone from the response, not active | Remove; `Removed` |
+| Stored in this subscription, gone from the response, active | Keep and mark `Stale` (decision 50); `StaleMarked` |
+| Stored in this subscription with `Stale`, no longer active | Remove at this refresh (whether or not it is back in the response: if it is back, it is matched as a normal entry and `Stale` is cleared) |
+
+"Same settings" compares the stored outbound JSON with the new one byte for byte after the same canonical encoding `Parse` produces. A refresh never changes the active mark (rule 2): if the active server is kept its id stays the same, and if it is gone it is kept as stale.
+
+Write order: (1) new and replaced server files (temp file and rename each), (2) `subscriptions.json`, (3) `index.json`, (4) remove the files of removed servers. A failure at (1), (2) or (3) removes the new files written so far, writes the previous content (kept in memory) back into every replaced file, and restores the previous `subscriptions.json` if (2) was written; the error is returned and the stored state is the one before the refresh. If that undo fails too, the old index still names every old file, so the result loads; orphans are removed by the next `New`. A failure at (4) leaves orphans for the next `New`. In every case the result loads, and the active mark is never lost.
+
+`DeleteSubscription` writes the index first (servers and active mark gone), then `subscriptions.json`, then removes the files. A subscription deleted while a refresh was waiting for the lock makes `ApplySubscription` return `ErrNotFound`, and the refresh result is discarded.
+
+### Details fixed by the implementation (M2-M3, additive)
+
+- JSON tags: `Server` gains `subscription` and `stale` (`omitempty`); `Counts` and `Usage` carry the camelCase names `subscriptions.json` uses. The gateway maps its own bodies and is unaffected.
+- `AddSubscription` also needs a URL with a host name (else `ErrInvalidInput`), since `Host` comes from it. `EditSubscription` with a non-nil empty name clears the user's name (`NameSet` false): the name becomes the stored provider title, else `Subscription N` (N from its position, skipping names other subscriptions use). Any other non-nil name must be valid (`ErrInvalidInput`). A refresh without a valid title forgets the stored one and keeps the current name.
+- `RecordAttempt` accepts only a code (lowercase letters and `_`, at most 32 bytes), else `ErrInvalidInput`, so an error text that might quote the URL is never stored.
+- `ApplySubscription`: while this subscription owns the active server, that server keeps one of the 100 places (from the response or as stale), so the others are cut at 99 and counted as `Truncated`. Duplicates inside `checked` count as `SkippedDuplicate`. `Counts.Servers` is the number of stored servers of the subscription, stale included. A `profile-title` is cleaned like a link name and used only if it is a valid name. A new server without a link name gets `Server N`.
+- `Changed` returns `true` for an entry whose identity belongs to a manual server or another subscription (the apply then counts it as a duplicate).
+
+### Errors and secrets
+
+As for single servers: every error is a fixed sentence that names the kind of problem and never a value. No error, summary, `index.json`, `Counts` or log line contains the URL, a line of the body or a credential; the URL is only in `subscriptions.json`. The leak tests (M2, M3) plant a marker in the URL, in every secret field and on every bad line.
+
+### Testing
+
+- M2: golden fixtures in `testdata/` (base64 standard, URL-safe, unpadded, line-wrapped; plain; CRLF; BOM; `#` metadata; a mix of good, bad and XHTTP lines; duplicates; more than 100 servers; `happ://routing/*` lines; `socks://` and `socks5://` forms); a negative table (empty, whitespace, JSON array, Clash YAML, HTML, binary, base64 that decodes to garbage, a line over 32 KiB); `FuzzParseList` with a seed corpus (plain `go test` runs the seeds); the leak test; a `socks` fixture through the pinned `sing-box check` in `internal/pc/servers_integration_test.go`.
+- M3: one test per row of the matching table; active kept, stale, then removed on the right refresh; a failing `FS` at each step of the write order leaves a state that loads with no lost active mark; a golden `index.json` of today loads with every server manual; orphan cleanup only after a valid index; file modes (skipped on Windows); concurrent apply and delete (`-race` in WSL2); the limits; `Delete` of a subscription's server is `ErrManaged`; a URL marker absent from `index.json` and every error.
 
 ## Config
 
@@ -150,8 +337,8 @@ See the Public API block. No error, summary, index file or log line contains a v
 
 ## Out of scope
 
-Subscription URLs, the Xray sidecar, groups, failover, latency tests, the `proxy` outbound, the network.
+Fetching subscription URLs (that is `internal/pc/subfetch`; this module only parses a fetched body and stores the result), the Xray sidecar, groups, failover, latency tests, the `proxy` outbound, the network.
 
 ## Known limits (v1, fixed 2026-10-31)
 
-Decisions and limits are kept in `api/desktop/API.md` ("Server management decisions", items 12-26, and "Known limits"). In short: share links and raw sing-box JSON only; Xray-only transports, subscriptions and the `proxy` outbound are not supported; hy2 `pinSHA256` is rejected; one active server; 20 servers, 32 KiB input, 60-character names; the dry run skips `sing-box check` when the binary is missing; hostname servers are re-resolved at the next connect.
+Decisions and limits are kept in `api/desktop/API.md` ("Server management decisions", items 12-26, and "Known limits"). In short: share links and raw sing-box JSON only; Xray-only transports, subscriptions (stored here, see "Subscriptions"; fetched and wired by `internal/pc` since M5; the HTTP side is `api/desktop`, implemented in M6) and the `proxy` outbound are not supported; hy2 `pinSHA256` is rejected; one active server; 20 servers, 32 KiB input, 60-character names; the dry run skips `sing-box check` when the binary is missing; hostname servers are re-resolved at the next connect.

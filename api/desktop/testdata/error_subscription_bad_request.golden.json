@@ -1,0 +1,4 @@
+{
+  "error": "url must be the subscription's https:// address.",
+  "code": "bad_request"
+}

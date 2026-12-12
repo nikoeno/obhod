@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -140,4 +142,47 @@ func pinnedSingBox(t *testing.T) string {
 		return ""
 	}
 	return bin
+}
+
+func TestShareLinks(t *testing.T) {
+	p := testVPSParams()
+	links := p.shareLinks()
+	if len(links) != 2 {
+		t.Fatalf("shareLinks = %q", links)
+	}
+	v, err := url.Parse(links[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := v.Query()
+	if v.Scheme != "vless" || v.User.Username() != p.UUID || v.Host != vpsAddr+":"+strconv.Itoa(vlessPort) ||
+		q.Get("security") != "reality" || q.Get("pbk") != p.PublicKey || q.Get("sid") != p.ShortID ||
+		q.Get("sni") != p.ServerName || q.Get("flow") != p.Flow || q.Get("fp") != "chrome" || v.Fragment != "lab-vless" {
+		t.Errorf("vless link = %q", links[0])
+	}
+	s, err := url.Parse(links[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, _ := s.User.Password()
+	if s.Scheme != "socks" || s.User.Username() != p.SOCKSUser || pass != p.SOCKSPass || s.Host != vpsAddr+":"+strconv.Itoa(socksPort) {
+		t.Errorf("socks link = %q", links[1])
+	}
+
+	// Overrides replace or drop query parameters and change the identity fields.
+	o := p.vlessLink("other", linkOverride{
+		UUID: "00000000-0000-0000-0000-000000000000", Host: "192.0.2.10", Port: 8443,
+		Query: map[string]string{"fp": "firefox", "flow": ""},
+	})
+	ov, err := url.Parse(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Host != "192.0.2.10:8443" || ov.User.Username() != "00000000-0000-0000-0000-000000000000" ||
+		ov.Query().Get("fp") != "firefox" || ov.Query().Has("flow") || ov.Fragment != "other" {
+		t.Errorf("override link = %q", o)
+	}
+	if p.vlessLink("x", linkOverride{}) != p.vlessLink("x", linkOverride{}) {
+		t.Error("equal inputs gave different links")
+	}
 }

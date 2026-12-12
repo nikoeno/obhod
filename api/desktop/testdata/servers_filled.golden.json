@@ -7,7 +7,9 @@
     "host": "192.0.2.1",
     "port": 443,
     "active": true,
-    "addedAt": "2026-10-31T12:01:00Z"
+    "addedAt": "2026-10-31T12:01:00Z",
+    "subscriptionId": "",
+    "stale": false
   },
   {
     "id": "0000000000000002",
@@ -17,6 +19,8 @@
     "host": "192.0.2.2",
     "port": 443,
     "active": false,
-    "addedAt": "2026-10-31T12:02:00Z"
+    "addedAt": "2026-10-31T12:02:00Z",
+    "subscriptionId": "",
+    "stale": false
   }
 ]

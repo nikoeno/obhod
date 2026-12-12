@@ -1,0 +1,4 @@
+{
+  "error": "Send name, autoUpdate or both.",
+  "code": "bad_request"
+}

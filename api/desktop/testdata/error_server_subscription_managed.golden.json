@@ -1,0 +1,4 @@
+{
+  "error": "This server comes from a subscription. Remove the subscription instead.",
+  "code": "subscription_managed"
+}

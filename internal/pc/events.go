@@ -21,6 +21,8 @@ const (
 	EventCheck   EventKind = "check"   // a check started or ended
 	EventTraffic EventKind = "traffic" // the traffic tick while connected
 	EventDesync  EventKind = "desync"  // a desync preset search: started, trying a preset, ended (added 2026-11-01)
+	// EventSubscription: a subscription refresh was queued or started (updating) or ended (idle).
+	EventSubscription EventKind = "subscription"
 )
 
 // Event is one notification for Subscribe. Only the field of its Kind is set.
@@ -30,6 +32,8 @@ type Event struct {
 	Check   CheckEvent      // check
 	Traffic TrafficTick     // traffic
 	Desync  DesyncEvent     // desync
+	// Subscription is the payload of a subscription event.
+	Subscription SubscriptionEvent
 }
 
 // CheckEvent is the payload of a check event.

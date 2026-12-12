@@ -1,0 +1,4 @@
+{
+  "error": "There are already 5 subscriptions. Remove one first.",
+  "code": "limit_reached"
+}

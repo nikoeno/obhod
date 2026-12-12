@@ -1,0 +1,13 @@
+{
+  "id": "00000000000000a1",
+  "state": "idle",
+  "result": "ok",
+  "counts": {
+    "servers": 12,
+    "skippedUnsupported": 2,
+    "skippedInvalid": 1,
+    "skippedDuplicate": 1,
+    "truncated": 4,
+    "ignored": 3
+  }
+}

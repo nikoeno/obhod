@@ -1,0 +1,4 @@
+{
+  "error": "The subscription URL must be an https:// address without a user name or password.",
+  "code": "invalid_input"
+}

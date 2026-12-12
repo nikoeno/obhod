@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import {
   BackendError,
   type Ack, type Activated, type Backend, type Desync, type DesyncPreset, type DesyncStarted, type EngineEvent, type EngineState, type LogName, type Logs,
-  type ProcessInfo, type RouteInfo, type Server, type ServerTest, type SiteAction, type SiteRule, type TestRequest, type Version,
+  type ProcessInfo, type RouteInfo, type Server, type ServerTest, type SiteAction, type SiteRule, type Subscription, type SubscriptionAdd, type SubscriptionEdit, type TestRequest, type Version,
 } from './types';
 
 /** The most characters of `details` kept (the Rust side already caps it; this is a second guard). */
@@ -56,6 +56,13 @@ export function createTauriBackend(run: Run = defaultRun, listenFn: typeof liste
     activateServer: (id: string) => run<Activated>('servers_activate', { id }),
     deleteServer: (id: string) => run<Ack>('servers_delete', { id }),
     testServer: (request: TestRequest) => run<ServerTest>('servers_test', { request }),
+    listSubscriptions: () => run<Subscription[]>('subscriptions_list'),
+    addSubscription: (url: string, opts: SubscriptionAdd = {}) =>
+      run<Subscription>('subscriptions_add', { url, name: opts.name ? opts.name : null, autoUpdate: opts.autoUpdate ?? null }),
+    editSubscription: (id: string, edit: SubscriptionEdit) =>
+      run<Subscription>('subscriptions_edit', { id, name: edit.name ?? null, autoUpdate: edit.autoUpdate ?? null }),
+    refreshSubscription: (id: string) => run<Subscription>('subscriptions_refresh', { id }),
+    deleteSubscription: (id: string) => run<Ack>('subscriptions_delete', { id }),
     listSites: () => run<SiteRule[]>('sites_list'),
     setSite: (domain: string, action: SiteAction) => run<SiteRule>('site_set', { domain, action }),
     deleteSite: (domain: string) => run<Ack>('site_delete', { domain }),

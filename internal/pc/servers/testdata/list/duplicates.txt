@@ -1,0 +1,6 @@
+trojan://fake-password-1@192.0.2.2:443?sni=example.com#Trojan%20two
+trojan://fake-password-1@192.0.2.2:443?sni=other.example#Same%20identity
+trojan://fake-password-1@192.0.2.2:444#Other%20port
+trojan://fake-password-1@192.0.2.2:443?sni=example.com#Trojan%20two
+socks://ZmFrZS11c2VyOmZha2UtcGFzc3dvcmQtNQ==@192.0.2.5:1080#Socks%20five
+socks5://fake-user:fake-password-5@192.0.2.5:1080#Socks%20again

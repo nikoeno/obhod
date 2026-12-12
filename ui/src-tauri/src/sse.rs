@@ -387,6 +387,29 @@ data: {}
     }
 
     #[tokio::test]
+    async fn subscription_events_are_forwarded_as_they_are() {
+        let srv = FakeServer::start(TOKEN).await;
+        let mut chunks = Vec::new();
+        let mut want = Vec::new();
+        for (i, name) in ["subscription_event_updating", "subscription_event_ok", "subscription_event_failed"].iter().enumerate() {
+            let body = crate::testutil::testdata(&format!("{name}.golden.json"));
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            chunks.push(format!("id: {}\nevent: subscription\ndata: {}\n\n", i + 1, serde_json::to_string(&v).unwrap()));
+            want.push(v);
+        }
+        chunks.push("id: 9\nevent: shutdown\ndata: {}\n\n".to_string());
+        srv.script_events(chunks.iter().map(String::as_str).collect(), After::Hold);
+        let sink = Arc::new(Collect::default());
+        let (_tx, rx) = watch::channel(false);
+        run_event_loop(Client::new(srv.addr, TOKEN).unwrap(), sink.clone(), rx, fast()).await;
+        let got = sink.0.lock().unwrap().clone();
+        let subs: Vec<_> = got.iter().filter(|e| e.kind == "subscription").map(|e| e.data.clone()).collect();
+        assert_eq!(subs, want);
+        assert_eq!(subs[1]["result"], "ok");
+        assert!(subs.iter().all(|d| d.get("url").is_none() && d.get("name").is_none() && d.get("host").is_none()));
+    }
+
+    #[tokio::test]
     async fn reconnects_after_the_stream_breaks_and_resyncs_with_a_new_state() {
         let srv = FakeServer::start(TOKEN).await;
         srv.script_events(vec!["event: state\ndata: {\"state\":\"connecting\"}\n\n"], After::Close);

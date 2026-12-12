@@ -1,0 +1,2 @@
+# Subscription bodies are compared byte for byte (CRLF, BOM): never normalize them.
+* -text

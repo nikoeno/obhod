@@ -1,0 +1,15 @@
+{
+  "protocol": "socks",
+  "host": "192.0.2.11",
+  "port": 1080,
+  "engine": "singbox",
+  "name": "Plain auth",
+  "outbound": {
+    "password": "fake@password",
+    "server": "192.0.2.11",
+    "server_port": 1080,
+    "type": "socks",
+    "username": "fake-user",
+    "version": "5"
+  }
+}

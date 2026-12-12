@@ -1,0 +1,8 @@
+counts: {"servers":6,"skippedUnsupported":0,"skippedInvalid":0,"skippedDuplicate":0,"truncated":0,"ignored":0}
+servers:
+{"protocol":"vless","host":"192.0.2.1","port":443,"engine":"singbox","name":"VLESS one","outbound":{"server":"192.0.2.1","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"transport":{"path":"/ws","type":"ws"},"type":"vless","uuid":"00000000-0000-4000-8000-000000000000"}}
+{"protocol":"trojan","host":"192.0.2.2","port":443,"engine":"singbox","name":"Trojan two","outbound":{"password":"fake-password-1","server":"192.0.2.2","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"type":"trojan"}}
+{"protocol":"shadowsocks","host":"192.0.2.3","port":8388,"engine":"singbox","name":"SS three","outbound":{"method":"aes-256-gcm","password":"fake-password-3","server":"192.0.2.3","server_port":8388,"type":"shadowsocks"}}
+{"protocol":"hysteria2","host":"192.0.2.4","port":443,"engine":"singbox","name":"Hy2 four","outbound":{"password":"fake-password-4","server":"192.0.2.4","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"type":"hysteria2"}}
+{"protocol":"socks","host":"192.0.2.5","port":1080,"engine":"singbox","name":"Socks five","outbound":{"password":"fake-password-5","server":"192.0.2.5","server_port":1080,"type":"socks","username":"fake-user","version":"5"}}
+{"protocol":"trojan","host":"192.0.2.6","port":443,"engine":"singbox","name":"\u003e\u003e\u003e?\u003e\u003e??","outbound":{"password":"fake-password-6","server":"192.0.2.6","server_port":443,"tls":{"enabled":true},"type":"trojan"}}

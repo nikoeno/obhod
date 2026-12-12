@@ -53,6 +53,10 @@ type Splitter struct {
 	salt       string // Paths.Data/netwatch.salt, written before the start
 	includeGW  bool   // checker.netwatch.includegateway
 
+	// The control API (Args with "--ui"): the files RunSplitter passes as --token-file and
+	// --addr-file, and the token they hold (kept for API; never logged).
+	tokenFile, addrFile, apiToken string
+
 	cmd  *exec.Cmd
 	done chan struct{} // closed when the process has been waited for
 	code int           // exit code (-1: killed by a signal)
@@ -210,6 +214,16 @@ func (l *Lab) RunSplitter(ctx context.Context, o SplitterOptions) *Splitter {
 	args := slices.Clone(o.Args)
 	if len(args) == 0 {
 		args = []string{"run"}
+	}
+	if slices.Contains(args, "--ui") {
+		// The control API needs a token file; the address file tells API where it listens.
+		s.tokenFile, s.addrFile, s.apiToken = l.writeAPIFiles(seq)
+		if !slices.Contains(args, "--token-file") {
+			args = append(args, "--token-file", s.tokenFile)
+		}
+		if !slices.Contains(args, "--addr-file") {
+			args = append(args, "--addr-file", s.addrFile)
+		}
 	}
 	args = append(args, "--config", cfgFile)
 	bin := l.Binary("splitter")

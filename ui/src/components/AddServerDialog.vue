@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// Add a detour server: paste field, optional name, Test (offline) and Add. Errors stay inline.
+// Add a detour server or a subscription: paste field, optional name, Test (offline, servers only) and Add.
+// An https:// address switches the dialog to subscription mode (docs/UI.md 5.4). Errors stay inline.
 // The pasted text is only in the model while this dialog exists.
-import { onBeforeUnmount, useId } from 'vue';
-import { actions, pages } from '../../design/copy';
+import { computed, onBeforeUnmount, useId } from 'vue';
+import { actions, pages, subscriptionEncrypted } from '../../design/copy';
 import type { Server } from '../backend/types';
 import { createAddServerModel } from '../lib/addServerModel';
 import { toast } from '../lib/toast';
@@ -15,9 +16,13 @@ const model = createAddServerModel(store, toast);
 const t = pages.settings.detour.add;
 const uid = useId();
 
+const isSub = computed(() => model.kind === 'subscription');
+// A `happ://crypt` link is refused as soon as it is pasted, with the fixed sentence.
+const shown = computed(() => (model.kind === 'encrypted' ? { text: subscriptionEncrypted, kind: 'err' } : model.msg));
+
 async function add(): Promise<void> {
-  const s = await model.add();
-  if (s) emit('close', s);
+  const done = await model.submit();
+  if (done) emit('close', done.server ?? null);
 }
 
 onBeforeUnmount(() => model.clear());
@@ -36,21 +41,29 @@ onBeforeUnmount(() => model.clear());
         autocapitalize="off"
         spellcheck="false"
         aria-required="true"
-        :aria-invalid="model.msg.kind === 'err' ? 'true' : undefined"
+        :aria-invalid="shown.kind === 'err' ? 'true' : undefined"
         :aria-describedby="`${uid}-help ${uid}-msg`"
         @input="model.edited()"
       ></textarea>
       <p :id="`${uid}-help`" class="muted small">{{ t.inputHelp }}</p>
     </div>
+    <p v-if="isSub" :id="`${uid}-mode`" class="sub-mode" role="status">{{ t.subMode }}</p>
     <div class="form-row">
       <label :for="`${uid}-name`">{{ t.nameLabel }}</label>
       <input :id="`${uid}-name`" v-model="model.name" type="text" class="field" maxlength="60" autocomplete="off" :aria-describedby="`${uid}-name-help`" />
-      <p :id="`${uid}-name-help`" class="muted small">{{ t.nameHelp }}</p>
+      <p :id="`${uid}-name-help`" class="muted small">{{ isSub ? t.subNameHelp : t.nameHelp }}</p>
     </div>
-    <p :id="`${uid}-msg`" :class="['form-msg', model.msg.kind]" role="status" aria-live="polite">{{ model.msg.text }}</p>
+    <div v-if="isSub" class="form-row">
+      <div class="row">
+        <input :id="`${uid}-auto`" v-model="model.autoUpdate" type="checkbox" role="switch" class="switch" :aria-describedby="`${uid}-auto-help`" />
+        <label :for="`${uid}-auto`" class="grow">{{ t.autoLabel }}</label>
+      </div>
+      <p :id="`${uid}-auto-help`" class="muted small">{{ t.autoDisclosure }}</p>
+    </div>
+    <p :id="`${uid}-msg`" :class="['form-msg', shown.kind]" role="status" aria-live="polite">{{ shown.text }}</p>
     <template #actions>
-      <button class="btn" type="button" :disabled="model.busy" @click="model.test()">{{ actions.test }}</button>
-      <button class="btn primary" type="button" :disabled="model.busy" @click="add">{{ actions.addServer }}</button>
+      <button v-if="!isSub" class="btn" type="button" :disabled="model.busy" @click="model.test()">{{ actions.test }}</button>
+      <button class="btn primary" type="button" :disabled="model.busy" @click="add">{{ isSub ? actions.addSubscription : actions.addServer }}</button>
       <button class="btn" type="button" @click="emit('close', null)">{{ actions.cancel }}</button>
     </template>
   </Dialog>

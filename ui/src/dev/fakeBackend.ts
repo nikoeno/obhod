@@ -10,7 +10,8 @@ import {
   BackendError,
   type Ack, type Activated, type Backend, type Change, type ConnState, type Desync, type DesyncPreset, type DesyncSearch, type DesyncSiteState, type DesyncStarted, type DevControls, type DevFlag, type EngineErrorBody,
   type EngineEvent, type Problem, type EngineState, type LogName, type Logs, type ProcessInfo, type Route, type RouteInfo, type Scenario, type Server,
-  type ServerTest, type SiteAction, type SiteRule, type Snapshot, type TestRequest, type TunnelState, type Version,
+  type ServerTest, type SiteAction, type SiteRule, type Snapshot, type SubOutcome, type Subscription, type SubscriptionAdd, type SubscriptionCounts, type SubscriptionEdit,
+  type TestRequest, type TunnelState, type Version,
 } from '../backend/types';
 
 export interface FakeOptions {
@@ -81,6 +82,23 @@ function normalizeSite(raw: string): string | null {
 }
 const SITE_INVALID = 'That is not a plain site name. Enter only the name, for example example.com.';
 const MAX_SERVERS = 20;
+const MAX_SUBSCRIPTIONS = 5;
+const MAX_SUB_SERVERS = 100;
+const MAX_URL = 2048;
+const SUB_INVALID = "Use the subscription's https:// address, without a user name or password.";
+const SUB_MANAGED = 'This server comes from a subscription. Remove the subscription instead.';
+const zeroCounts = (): SubscriptionCounts => ({ servers: 0, skippedUnsupported: 0, skippedInvalid: 0, skippedDuplicate: 0, truncated: 0, ignored: 0 });
+const isEncryptedLink = (text: string): boolean => /^happ:\/\/crypt/i.test(text.trim());
+
+/** One fake subscription. `key` only tells duplicates apart (host and path); the pasted URL itself is thrown away. */
+interface FakeSub {
+  sub: Subscription;
+  key: string;
+  /** The user typed the name, so the provider's title never replaces it. */
+  named: boolean;
+  /** How many servers a successful update lists (before the limit of 100). */
+  target: number;
+}
 
 interface Parsed { protocol: string; host: string; port: number; key: string; name: string }
 class InputError extends Error {
@@ -132,7 +150,12 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
   const speed = opts.speed ?? 1;
   const trafficOn = opts.traffic ?? speed > 0;
   let scenario: Scenario = opts.scenario ?? 'normal';
-  const flags: Record<DevFlag, boolean> = { warnings: false, extras: false, learning: false, unidentified: false, reloadFails: false, desyncFailed: false, tunnelFailed: false };
+  const flags: Record<DevFlag, boolean> = { warnings: false, extras: false, learning: false, unidentified: false, reloadFails: false, desyncFailed: false, tunnelFailed: false, staleActive: false };
+  let subs: FakeSub[] = [];
+  let subSeq = 1;
+  let subOutcome: SubOutcome = 'ok';
+  /** Updates waiting for `releaseHeld`. */
+  const held = new Set<string>();
 
   let state: ConnState = 'disconnected';
   let error: EngineErrorBody | null = null;
@@ -382,6 +405,8 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
     sent = { direct: 0, tunnel: 0, desync: 0, proxy: 0 };
     recent = [];
     servers = [];
+    subs = [];
+    held.clear();
     sites = [];
     seed();
   }
@@ -392,8 +417,11 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
       const wasDown = scenario === 'engine-unreachable';
       scenario = s;
       engineRunning = s !== 'engine-unreachable';
-      if (s === 'no-server') servers = [];
-      else if (!servers.length) seed();
+      if (s === 'no-server') {
+        servers = [];
+        subs = [];
+        held.clear();
+      } else if (!servers.length) seed();
       if (s === 'engine-unreachable') {
         for (const t of timers) clearTimeout(t);
         timers.clear();
@@ -415,7 +443,139 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
       if (key === 'warnings' || key === 'unidentified' || key === 'desyncFailed' || key === 'tunnelFailed') emitState();
     },
     flags: () => ({ ...flags }),
+    subOutcome: () => subOutcome,
+    setSubOutcome(o) {
+      subOutcome = o;
+    },
+    releaseHeld() {
+      for (const id of [...held]) {
+        held.delete(id);
+        finishUpdate(id);
+      }
+    },
+    addSampleSubscription(count: number): string {
+      const fs = newSub('sub' + subSeq + '.example.com', '/sample', count);
+      subs.push(fs);
+      syncServers(fs, false);
+      completeOk(fs);
+      emitSub(fs, '');
+      emit({ kind: 'subscription', data: { id: fs.sub.id, state: 'idle', result: 'ok', counts: { ...fs.sub.counts } } });
+      return fs.sub.id;
+    },
   };
+
+  // ---------- subscriptions ----------
+
+  const PROTOCOLS = ['vless', 'trojan', 'vmess', 'shadowsocks'];
+  const ago0 = (): string => new Date().toISOString();
+
+  function newSub(host: string, path: string, target: number): FakeSub {
+    const n = subSeq++;
+    const now = ago0();
+    return {
+      key: host + path,
+      named: false,
+      target,
+      sub: {
+        id: idFrom(0xa0 + n),
+        name: `Subscription ${n}`,
+        host,
+        addedAt: now,
+        state: 'idle',
+        autoUpdate: true,
+        intervalHours: 24,
+        lastAttemptAt: ZERO_TIME,
+        lastSuccessAt: ZERO_TIME,
+        nextUpdateAt: ZERO_TIME,
+        lastError: '',
+        usage: null,
+        counts: zeroCounts(),
+      },
+    };
+  }
+
+  const subById = (id: string): FakeSub | undefined => subs.find((x) => x.sub.id === id);
+  const subServers = (id: string): Server[] => servers.filter((x) => x.subscriptionId === id);
+
+  /** Engine rule (decision 50): the first refresh after a stale server stopped being active removes it; an active one the provider dropped is kept as stale. */
+  function syncServers(fs: FakeSub, applyStale: boolean): void {
+    const id = fs.sub.id;
+    servers = servers.filter((x) => !(x.subscriptionId === id && x.stale && !x.active));
+    if (applyStale) for (const x of subServers(id)) if (x.active) x.stale = true;
+    const keep = subServers(id).length;
+    const want = Math.min(fs.target, MAX_SUB_SERVERS);
+    const base = subServers(id).filter((x) => !x.stale).length;
+    for (let i = base; i < want; i++) {
+      const n = keep + (i - base) + 1;
+      const block = ['192.0.2', '198.51.100', '203.0.113'][(Number.parseInt(id, 16) + i) % 3]!;
+      servers.push({
+        id: idFrom(seq++),
+        name: `Node ${n}`,
+        protocol: PROTOCOLS[i % PROTOCOLS.length]!,
+        engine: 'singbox',
+        host: `${block}.${(i % 250) + 1}`,
+        port: 10000 + (Number.parseInt(id, 16) % 50) * 100 + i,
+        active: false,
+        addedAt: ago0(),
+        subscriptionId: id,
+        stale: false,
+      });
+    }
+    if (fs.target > MAX_SUB_SERVERS) fs.sub.counts.truncated = fs.target - MAX_SUB_SERVERS;
+  }
+
+  /** A successful update's bookkeeping (counts, usage, times). */
+  function completeOk(fs: FakeSub): void {
+    const now = ago0();
+    const shown = Math.min(fs.target, MAX_SUB_SERVERS);
+    fs.sub.lastAttemptAt = now;
+    fs.sub.lastSuccessAt = now;
+    fs.sub.lastError = '';
+    fs.sub.nextUpdateAt = fs.sub.autoUpdate ? new Date(Date.now() + fs.sub.intervalHours * 3600000).toISOString() : ZERO_TIME;
+    fs.sub.usage = { upload: 2_300_000_000, download: 12_400_000_000, total: 107_374_182_400, expire: new Date(Date.now() + 45 * 86400000).toISOString() };
+    fs.sub.counts = {
+      servers: shown,
+      skippedUnsupported: shown > 3 ? 2 : 0,
+      skippedInvalid: 0,
+      skippedDuplicate: shown > 3 ? 1 : 0,
+      truncated: Math.max(0, fs.target - MAX_SUB_SERVERS),
+      ignored: 3,
+    };
+  }
+
+  function emitSub(fs: FakeSub, result: string): void {
+    emit({ kind: 'subscription', data: { id: fs.sub.id, state: fs.sub.state, result, counts: fs.sub.state === 'updating' ? zeroCounts() : { ...fs.sub.counts } } });
+  }
+
+  function finishUpdate(id: string): void {
+    const fs = subById(id);
+    if (!fs || fs.sub.state !== 'updating') return;
+    const outcome = subOutcome === 'hold' ? 'ok' : subOutcome;
+    fs.sub.state = 'idle';
+    if (outcome === 'ok') {
+      syncServers(fs, flags.staleActive);
+      completeOk(fs);
+      emitSub(fs, 'ok');
+      return;
+    }
+    // A failed update changes nothing but the attempt time and the error (the servers are kept).
+    fs.sub.lastAttemptAt = ago0();
+    fs.sub.lastError = outcome === 'unknown' ? 'brand_new_code' : outcome;
+    fs.sub.nextUpdateAt = fs.sub.autoUpdate ? new Date(Date.now() + 3600000).toISOString() : ZERO_TIME;
+    emitSub(fs, fs.sub.lastError);
+  }
+
+  function startUpdate(fs: FakeSub): void {
+    fs.sub.state = 'updating';
+    emitSub(fs, '');
+    if (subOutcome === 'hold') {
+      held.add(fs.sub.id);
+      return;
+    }
+    later(() => finishUpdate(fs.sub.id), 900);
+  }
+
+  const copySub = (fs: FakeSub): Subscription => structuredClone(fs.sub);
 
   const backend: Backend = {
     dev,
@@ -550,6 +710,7 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
       if (!input.trim()) throw new BackendError('bad_request', 'The request needs an input.');
       if (input.length > MAX_INPUT) throw new BackendError('too_large', 'The link or JSON is too large.');
       if (name !== undefined && name !== '' && (name.length > 60 || /[\u0000-\u001f]/.test(name))) throw new BackendError('bad_request', 'The name must be 1 to 60 characters.');
+      if (isEncryptedLink(input)) throw new BackendError('subscription_encrypted', 'This is an encrypted Happ link. Ask your provider for the plain subscription URL.');
       if (busyNow()) throw new BackendError('busy', 'The engine is busy connecting or disconnecting, or the server is in use. Try again in a moment.');
       let p: Parsed;
       try {
@@ -558,17 +719,19 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
         if (e instanceof InputError) throw new BackendError(e.code, e.message);
         throw e;
       }
-      if (servers.length >= MAX_SERVERS) throw new BackendError('limit_reached', 'The list is full.');
+      if (servers.filter((x) => !x.subscriptionId).length >= MAX_SERVERS) throw new BackendError('limit_reached', 'The list is full.');
       if (servers.some((s) => `${s.protocol}|${s.host}|${s.port}` === `${p.protocol}|${p.host}|${p.port}`)) throw new BackendError('duplicate', 'This server is already in the list.');
       const s: Server = {
         id: idFrom(seq++),
-        name: name || p.name || `Server ${servers.length + 1}`,
+        name: name || p.name || `Server ${servers.filter((x) => !x.subscriptionId).length + 1}`,
         protocol: p.protocol,
         engine: 'singbox',
         host: p.host,
         port: p.port,
         active: false,
         addedAt: new Date().toISOString(),
+        subscriptionId: '',
+        stale: false,
       };
       servers.push(s);
       return { ...s };
@@ -604,6 +767,7 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
       live();
       const s = servers.find((x) => x.id === id);
       if (!s) throw new BackendError('not_found', 'Not found.');
+      if (s.subscriptionId) throw new BackendError('subscription_managed', SUB_MANAGED);
       if (busyNow() || (s.active && state === 'connected')) throw new BackendError('busy', 'The engine is busy connecting or disconnecting, or the server is in use. Try again in a moment.');
       servers = servers.filter((x) => x.id !== id);
       return { ok: true };
@@ -617,6 +781,7 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
         return { ok: true, protocol: s.protocol, code: '' };
       }
       if (req.input.length > MAX_INPUT) throw new BackendError('too_large', 'The link or JSON is too large.');
+      if (isEncryptedLink(req.input)) return { ok: false, protocol: '', code: 'subscription_encrypted' };
       try {
         const p = parseInput(req.input);
         return { ok: true, protocol: p.protocol, code: '' };
@@ -624,6 +789,76 @@ export function createFakeBackend(opts: FakeOptions = {}): Backend {
         if (e instanceof InputError) return { ok: false, protocol: '', code: e.code };
         throw e;
       }
+    },
+    async listSubscriptions(): Promise<Subscription[]> {
+      live();
+      return subs.map(copySub);
+    },
+    async addSubscription(url: string, opts: SubscriptionAdd = {}): Promise<Subscription> {
+      live();
+      const text = url.trim();
+      if (!text) throw new BackendError('bad_request', 'The engine did not accept this subscription request.');
+      if (isEncryptedLink(text)) throw new BackendError('subscription_encrypted', 'This is an encrypted Happ link. Ask your provider for the plain subscription URL.');
+      if (text.length > MAX_URL) throw new BackendError('invalid_input', 'The subscription URL is too long.');
+      let u: URL;
+      try {
+        u = new URL(text);
+      } catch {
+        throw new BackendError('invalid_input', SUB_INVALID);
+      }
+      if (u.protocol !== 'https:' || u.username || u.password || !u.hostname) throw new BackendError('invalid_input', SUB_INVALID);
+      const name = opts.name?.trim() ?? '';
+      if (name && (name.length > 60 || /[\u0000-\u001f]/.test(name))) throw new BackendError('bad_request', 'The engine did not accept this subscription request.');
+      const key = u.hostname.toLowerCase() + u.pathname + u.search;
+      if (subs.some((x) => x.key === key)) throw new BackendError('duplicate', 'This subscription is already in the list.');
+      if (subs.length >= MAX_SUBSCRIPTIONS) throw new BackendError('limit_reached', 'You can add up to 5 subscriptions. Remove one first.');
+      const fs = newSub(u.hostname.toLowerCase(), u.pathname + u.search, 5);
+      if (name) {
+        fs.sub.name = name;
+        fs.named = true;
+      }
+      fs.sub.autoUpdate = opts.autoUpdate ?? true;
+      fs.sub.nextUpdateAt = fs.sub.autoUpdate ? ago0() : ZERO_TIME;
+      subs.push(fs);
+      startUpdate(fs);
+      return copySub(fs);
+    },
+    async editSubscription(id: string, edit: SubscriptionEdit): Promise<Subscription> {
+      live();
+      const fs = subById(id);
+      if (!fs) throw new BackendError('not_found', 'This subscription is no longer in the list.');
+      if (edit.name === undefined && edit.autoUpdate === undefined) throw new BackendError('bad_request', 'The engine did not accept this subscription request.');
+      if (edit.name !== undefined) {
+        const n = edit.name.trim();
+        if (n.length > 60 || /[\u0000-\u001f]/.test(n)) throw new BackendError('bad_request', 'The engine did not accept this subscription request.');
+        fs.named = n !== '';
+        fs.sub.name = n || `Subscription ${Number.parseInt(fs.sub.id, 16) - 0xa0}`;
+      }
+      if (edit.autoUpdate !== undefined) {
+        fs.sub.autoUpdate = edit.autoUpdate;
+        fs.sub.nextUpdateAt = edit.autoUpdate ? new Date(Date.now() + fs.sub.intervalHours * 3600000).toISOString() : ZERO_TIME;
+      }
+      return copySub(fs);
+    },
+    async refreshSubscription(id: string): Promise<Subscription> {
+      live();
+      const fs = subById(id);
+      if (!fs) throw new BackendError('not_found', 'This subscription is no longer in the list.');
+      if (fs.sub.state === 'updating') throw new BackendError('busy', 'This subscription cannot be changed now. It may be updating, in use, or the engine is busy.');
+      startUpdate(fs);
+      return copySub(fs);
+    },
+    async deleteSubscription(id: string): Promise<Ack> {
+      live();
+      const fs = subById(id);
+      if (!fs) throw new BackendError('not_found', 'This subscription is no longer in the list.');
+      if (busyNow() || (state === 'connected' && subServers(id).some((x) => x.active))) {
+        throw new BackendError('busy', 'This subscription cannot be changed now. It may be updating, in use, or the engine is busy.');
+      }
+      servers = servers.filter((x) => x.subscriptionId !== id);
+      subs = subs.filter((x) => x !== fs);
+      held.delete(id);
+      return { ok: true };
     },
     async listSites(): Promise<SiteRule[]> {
       live();

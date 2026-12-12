@@ -128,6 +128,16 @@ type App struct {
 	store   *servers.Store
 	pending *activation
 	kick    chan struct{}
+	// rejected maps a server id to the hash of settings a reload could not use
+	// (a refresh skips them); guarded by mu, cleared by ActivateServer.
+	rejected map[string]string
+
+	// Subscriptions (subscriptions.go). subMu guards the schedule and the
+	// queue; it is never held while waiting for op or for the network.
+	subMu    sync.Mutex
+	subSched map[string]*subSchedule
+	subQueue []string
+	subWake  chan struct{} // wakes the refresh loop
 
 	// Per-site rules (sites.go). siteMu serializes rule changes with the call to the checker.
 	siteMu sync.Mutex
@@ -136,7 +146,8 @@ type App struct {
 	// op serializes connect, disconnect and reload.
 	op opLock
 
-	// Desync choice and search (desyncauto.go). dsMu is a leaf lock: nothing else is locked while it is held.
+	// Desync choice and search (desyncauto.go). Under dsMu only mu may be taken (startSearch reads the state);
+	// dsMu is never taken while mu or anything else is held, except op.
 	auto          autodesync.Config // Config.DesyncAuto with the defaults filled
 	dsMu          sync.Mutex
 	dsStore       *autodesync.Store // opened on first use
@@ -164,7 +175,7 @@ type App struct {
 	monDone    chan struct{}
 	dialClash  clashapi.Client
 	binaries   binaries
-	sbTunnel   bool // the running sing-box config has a tunnel outbound (false: degraded, tunnel routes go direct)
+	sbTunnel   bool             // the running sing-box config has a tunnel outbound (false: degraded, tunnel routes go direct)
 	problems   []status.Problem // things that do not work while connected (problems.go); cleared on Connect and Disconnect
 
 	release     func()        // releases the single-instance lock
@@ -243,7 +254,7 @@ type binaries struct{ singBox, desync string }
 // New builds the App and every child. Nothing is started and no file is
 // changed. With real dependencies it reads the check lists and the decision store.
 func New(cfg Config, p paths.Paths, opts ...Option) (*App, error) {
-	a := &App{cfg: cfg, p: p, log: slog.New(slog.NewTextHandler(io.Discard, nil)), state: StateDisconnected, op: newOpLock(), ready: make(chan struct{}), kick: make(chan struct{}, 1)}
+	a := &App{cfg: cfg, p: p, log: slog.New(slog.NewTextHandler(io.Discard, nil)), state: StateDisconnected, op: newOpLock(), ready: make(chan struct{}), kick: make(chan struct{}, 1), subWake: make(chan struct{}, 1)}
 	for _, o := range opts {
 		o(a)
 	}
@@ -394,6 +405,8 @@ func (a *App) Run(ctx context.Context) (err error) {
 	go func() { defer wg.Done(); a.logProcEvents(reloadCtx) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); a.watch(reloadCtx) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); a.subscriptionLoop(reloadCtx) }()
 
 	select {
 	case <-ctx.Done():
@@ -561,14 +574,15 @@ func (a *App) Connect(ctx context.Context) error {
 		return err
 	}
 	a.setState(StateConnected)
+	a.logUplink(ctx)
 	_ = a.startSearch(searchAuto) // sites that already wait for a desync search; the table may be empty yet
 	return nil
 }
 
-// Disconnect stops the monitor, sing-box and the desync engine, in that
-// order, and keeps the checker running.
+// Disconnect ends a running desync search, stops the monitor, sing-box and the
+// desync engine, in that order, and keeps the checker running.
 func (a *App) Disconnect(ctx context.Context) error {
-	a.stopSearch(true) // a search takes the op lock between its steps: end it first
+	a.cancelSearch() // a search holds the op lock while it applies a preset: do not wait a whole step for it
 	if err := a.op.Lock(ctx); err != nil {
 		return err
 	}
@@ -584,7 +598,7 @@ func (a *App) disconnectLocked(ctx context.Context) error {
 	}
 	a.setState(StateDisconnecting)
 	var errs []error
-	a.stopSearch(false) // the search sees its context end and the state change; it cannot be waited for here
+	a.endSearch(ctx) // the state above refuses new searches, so none is running once this returns
 	a.dsMu.Lock()
 	a.dsTrial = nil
 	a.dsMu.Unlock()

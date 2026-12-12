@@ -158,6 +158,19 @@ func (a *App) stageSingBox(ctx context.Context, b binaries, data []byte, cfgFile
 	return os.Rename(cand, cfgFile)
 }
 
+// logUplink logs which interface the direct probes are bound to (name, index, gateway; no addresses).
+func (a *App) logUplink(ctx context.Context) {
+	if a.d.uplink == nil {
+		return
+	}
+	ifc, err := a.d.uplink(ctx)
+	if err != nil {
+		a.log.Warn("uplink: none found", "err", err, "state", string(a.State()))
+		return
+	}
+	a.log.Info("uplink", "name", ifc.Name, "index", ifc.Index, "gateway", ifc.Gateway.IsValid(), "state", string(a.State()))
+}
+
 // reloadLoop reacts to table changes and uplink changes. A burst of events
 // is merged by a trailing debounce on the app's clock. tables is the
 // subscription Run took before the first table was read, so a table published
@@ -203,6 +216,7 @@ func (a *App) reloadLoop(ctx context.Context, tables <-chan route.Table) {
 				continue
 			}
 			a.log.Info("network change", "kind", int(ev.Kind))
+			a.logUplink(ctx)
 			if a.d.resetDialer != nil {
 				a.d.resetDialer()
 			}

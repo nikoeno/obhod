@@ -76,6 +76,15 @@ foreach ($f in $files) {
   Copy-Item (Join-Path $binDir $f) $dst
 }
 
+# The desync presets name fake payload files that must sit in a "fake" folder next to the desync engine
+# (internal/pc/desync, FakeDir). They are not pinned in third_party/manifest.yaml yet, so the folder is
+# taken as it is from third_party/bin/windows-amd64/fake; without it Connect fails with program_missing.
+$fakeSrc = Join-Path $binDir "fake"
+if (-not (Test-Path -PathType Container $fakeSrc) -or @(Get-ChildItem -File $fakeSrc).Count -eq 0) {
+  Fail "third_party/bin/windows-amd64/fake is missing or empty: the desync presets need their fake payload files there"
+}
+Copy-Item -Recurse $fakeSrc (Join-Path $outAbs "fake")
+
 # Final check of the folder itself.
 $expected = @($files)
 if (-not $SkipBuild) { $expected += @("splitter.exe", "Obhod.exe") }

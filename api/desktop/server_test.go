@@ -292,6 +292,8 @@ var allPaths = []struct{ method, path string }{
 	{"POST", "/api/v1/servers/0000000000000001/activate"}, {"DELETE", "/api/v1/servers/0000000000000001"},
 	{"GET", "/api/v1/sites"}, {"POST", "/api/v1/sites"}, {"DELETE", "/api/v1/sites/example.com"},
 	{"GET", "/api/v1/desync"}, {"POST", "/api/v1/desync"}, {"POST", "/api/v1/desync/search"}, {"GET", "/api/v1/desync/presets"},
+	{"GET", "/api/v1/subscriptions"}, {"POST", "/api/v1/subscriptions"}, {"PATCH", "/api/v1/subscriptions/00000000000000a1"},
+	{"POST", "/api/v1/subscriptions/00000000000000a1/refresh"}, {"DELETE", "/api/v1/subscriptions/00000000000000a1"},
 }
 
 // ---- auth, Host, headers ----

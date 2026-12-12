@@ -40,7 +40,7 @@ func TestGetServersGolden(t *testing.T) {
 	var list []map[string]any
 	r.json(t, &list)
 	for _, o := range list {
-		if len(o) != 8 {
+		if len(o) != 10 {
 			t.Errorf("server object has %d fields: %v", len(o), o)
 		}
 	}

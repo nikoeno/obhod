@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -63,16 +64,80 @@ type Config struct {
 	Monitor    monitor.Config    `yaml:"monitor"`
 	Status     status.Config     `yaml:"status"`
 	Log        LogConfig         `yaml:"log"`
+	// Subscriptions is the timing of the subscription refresh (subscriptions.go).
+	Subscriptions SubscriptionsConfig `yaml:"subscriptions"`
+}
+
+// SubscriptionsConfig is the timing of the subscription refresh. Zero fields
+// take the defaults (DefaultSubscriptionsConfig).
+type SubscriptionsConfig struct {
+	// DefaultInterval is used when the provider sends no profile-update-interval;
+	// it also caps the failure backoff. Default 24h.
+	DefaultInterval time.Duration `yaml:"default_interval"`
+	// MinInterval is the lower clamp of every interval and the first backoff step. Default 1h.
+	MinInterval time.Duration `yaml:"min_interval"`
+	// FetchTimeout bounds one whole fetch, redirects and body included. Default 30s.
+	FetchTimeout time.Duration `yaml:"fetch_timeout"`
+	// StartupDelay is [min, max]: the random delay of the first scheduled fetch after start. Default [1m, 5m].
+	StartupDelay [2]time.Duration `yaml:"startup_delay"`
+}
+
+// maxSubInterval is the fixed upper clamp of a refresh interval.
+const maxSubInterval = 168 * time.Hour
+
+// DefaultSubscriptionsConfig returns the built-in subscription timing.
+func DefaultSubscriptionsConfig() SubscriptionsConfig {
+	return SubscriptionsConfig{
+		DefaultInterval: 24 * time.Hour,
+		MinInterval:     time.Hour,
+		FetchTimeout:    30 * time.Second,
+		StartupDelay:    [2]time.Duration{time.Minute, 5 * time.Minute},
+	}
+}
+
+// WithDefaults fills the zero fields.
+func (c SubscriptionsConfig) WithDefaults() SubscriptionsConfig {
+	d := DefaultSubscriptionsConfig()
+	if c.DefaultInterval == 0 {
+		c.DefaultInterval = d.DefaultInterval
+	}
+	if c.MinInterval == 0 {
+		c.MinInterval = d.MinInterval
+	}
+	if c.FetchTimeout == 0 {
+		c.FetchTimeout = d.FetchTimeout
+	}
+	if c.StartupDelay == ([2]time.Duration{}) {
+		c.StartupDelay = d.StartupDelay
+	}
+	return c
+}
+
+// Validate checks the bounds of the contract (after the defaults are filled).
+func (c SubscriptionsConfig) Validate() error {
+	c = c.WithDefaults()
+	var errs []error
+	if c.MinInterval <= 0 || c.MinInterval > c.DefaultInterval || c.DefaultInterval > maxSubInterval {
+		errs = append(errs, fmt.Errorf("subscriptions: need 0 < min_interval <= default_interval <= 168h, got min_interval %v, default_interval %v", c.MinInterval, c.DefaultInterval))
+	}
+	if c.FetchTimeout < time.Second || c.FetchTimeout > 2*time.Minute {
+		errs = append(errs, fmt.Errorf("subscriptions: fetch_timeout must be between 1s and 2m, got %v", c.FetchTimeout))
+	}
+	if sd := c.StartupDelay; sd[0] < 0 || sd[0] > sd[1] || sd[1] > time.Hour {
+		errs = append(errs, fmt.Errorf("subscriptions: need 0 <= startup_delay[0] <= startup_delay[1] <= 1h, got [%v, %v]", sd[0], sd[1]))
+	}
+	return errors.Join(errs...)
 }
 
 // DefaultConfig returns the configuration used for keys that app.yaml omits.
 func DefaultConfig() Config {
 	c := Config{
-		Secrets:    SecretsConfig{Tunnel: "tunnel.json"},
-		Analyzer:   analyzer.DefaultConfig(),
-		DesyncAuto: autodesync.DefaultConfig(),
-		SingBox:    singbox.Config{BlockQUIC: true},
-		Log:        LogConfig{Level: "info", File: "splitter.log", MaxSizeMB: 10, MaxFiles: 3},
+		Secrets:       SecretsConfig{Tunnel: "tunnel.json"},
+		Analyzer:      analyzer.DefaultConfig(),
+		DesyncAuto:    autodesync.DefaultConfig(),
+		SingBox:       singbox.Config{BlockQUIC: true},
+		Log:           LogConfig{Level: "info", File: "splitter.log", MaxSizeMB: 10, MaxFiles: 3},
+		Subscriptions: DefaultSubscriptionsConfig(),
 	}
 	c.SingBox.DNS.DirectDoH = c.Analyzer.DoH[0]
 	return c
@@ -174,6 +239,9 @@ func (c Config) Validate() error {
 		add("%w", err)
 	}
 	if err := c.Checker.Validate(); err != nil {
+		add("%w", err)
+	}
+	if err := c.Subscriptions.Validate(); err != nil {
 		add("%w", err)
 	}
 	if _, err := status.New(c.Status, nopSource{}, nil); err != nil {

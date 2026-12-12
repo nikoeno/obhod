@@ -1,0 +1,7 @@
+counts: {"servers":2,"skippedUnsupported":0,"skippedInvalid":0,"skippedDuplicate":0,"truncated":0,"ignored":0}
+meta profile-title: Plain title
+meta profile-update-interval: 3
+meta subscription-userinfo: upload=5; download=6; total=0; expire=0
+servers:
+{"protocol":"trojan","host":"192.0.2.2","port":443,"engine":"singbox","name":"Trojan two","outbound":{"password":"fake-password-1","server":"192.0.2.2","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"type":"trojan"}}
+{"protocol":"hysteria2","host":"192.0.2.4","port":443,"engine":"singbox","name":"Hy2 four","outbound":{"password":"fake-password-4","server":"192.0.2.4","server_port":443,"tls":{"enabled":true,"server_name":"example.com"},"type":"hysteria2"}}

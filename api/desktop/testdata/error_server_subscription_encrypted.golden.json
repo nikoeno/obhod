@@ -1,0 +1,4 @@
+{
+  "error": "This is an encrypted Happ link. Ask your provider for the plain subscription URL.",
+  "code": "subscription_encrypted"
+}

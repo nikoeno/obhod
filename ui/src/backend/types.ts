@@ -99,8 +99,44 @@ export interface Server {
   port: number;
   active: boolean;
   addedAt: string;
+  /** The owning subscription, '' for a server added by hand. Absent from an older engine (read as manual). */
+  subscriptionId?: string;
+  /** The provider no longer lists it; it stays while it is the active server. Absent from an older engine. */
+  stale?: boolean;
 }
-export interface ServerTest { ok: boolean; protocol: string; code: '' | 'invalid_input' | 'unsupported_protocol' }
+export interface ServerTest { ok: boolean; protocol: string; code: '' | 'invalid_input' | 'unsupported_protocol' | 'subscription_encrypted' }
+
+/** `total` 0 is unlimited; the zero time in `expire` is no expiry. Bytes. */
+export interface SubscriptionUsage { upload: number; download: number; total: number; expire: string }
+export interface SubscriptionCounts {
+  servers: number;
+  skippedUnsupported: number;
+  skippedInvalid: number;
+  skippedDuplicate: number;
+  truncated: number;
+  ignored: number;
+}
+export type SubscriptionState = 'idle' | 'updating';
+/** `GET /subscriptions`. It never has the URL. `host` is hidden behind a reveal like a server's. `lastError` is '' or a code. */
+export interface Subscription {
+  id: string;
+  name: string;
+  host: string;
+  addedAt: string;
+  state: SubscriptionState;
+  autoUpdate: boolean;
+  intervalHours: number;
+  lastAttemptAt: string;
+  lastSuccessAt: string;
+  nextUpdateAt: string;
+  lastError: string;
+  usage: SubscriptionUsage | null;
+  counts: SubscriptionCounts;
+}
+/** The `subscription` event: ids, state, result code and counts only (never a name or host). `result` is '' while updating, then 'ok' or a `lastError` code. */
+export interface SubscriptionEvent { id: string; state: SubscriptionState; result: string; counts: SubscriptionCounts }
+export interface SubscriptionEdit { name?: string; autoUpdate?: boolean }
+export interface SubscriptionAdd { name?: string; autoUpdate?: boolean }
 export interface Activated { ok: boolean; active: string; reloaded: boolean }
 export interface Ack { ok: boolean; state?: ConnState; checking?: boolean }
 /** Exactly one of the two. */
@@ -128,6 +164,7 @@ export type EngineEvent =
   | { kind: 'check'; data: CheckEvent }
   | { kind: 'traffic'; data: Traffic }
   | { kind: 'desync'; data: DesyncEvent }
+  | { kind: 'subscription'; data: SubscriptionEvent }
   | { kind: 'shutdown'; data: Record<string, never> }
   | { kind: 'stream-open'; data: Record<string, never> }
   | { kind: 'stream-lost'; data: { code?: string } };
@@ -149,7 +186,9 @@ export class BackendError extends Error {
 
 /** Scenarios of the dev-only fake backend. */
 export type Scenario = 'normal' | 'no-server' | 'tunnel-missing' | 'permission-denied' | 'needs-setup' | 'crash' | 'engine-unreachable';
-export type DevFlag = 'warnings' | 'extras' | 'learning' | 'unidentified' | 'reloadFails' | 'desyncFailed' | 'tunnelFailed';
+export type DevFlag = 'warnings' | 'extras' | 'learning' | 'unidentified' | 'reloadFails' | 'desyncFailed' | 'tunnelFailed' | 'staleActive';
+/** What the next subscription update ends with in the fake backend: success, one `lastError` code, or 'hold' (stays `updating` until released). */
+export type SubOutcome = 'ok' | 'network' | 'tls' | 'http_status' | 'too_large' | 'blocked_address' | 'encrypted' | 'format' | 'empty' | 'no_usable' | 'unknown' | 'hold';
 
 /** Dev-only controls; only the fake backend provides them. */
 export interface DevControls {
@@ -157,6 +196,12 @@ export interface DevControls {
   setScenario(s: Scenario): void;
   setFlag(key: DevFlag, value: boolean): void;
   flags(): Record<DevFlag, boolean>;
+  subOutcome(): SubOutcome;
+  setSubOutcome(o: SubOutcome): void;
+  /** Ends a held update with the outcome chosen now. */
+  releaseHeld(): void;
+  /** Adds a ready subscription with `servers` servers (no fetch). Returns its id. */
+  addSampleSubscription(servers: number): string;
 }
 
 /**
@@ -196,6 +241,15 @@ export interface Backend {
   setDesync(preset: string): Promise<Desync>;
   /** Starts a search now. Rejects with `busy`, `not_auto` or `no_domains`. */
   startDesyncSearch(): Promise<DesyncStarted>;
+  listSubscriptions(): Promise<Subscription[]>;
+  /** Starts a subscription: returns at once with `state: "updating"`; the result arrives as a `subscription` event. The URL is sent once and never kept. */
+  addSubscription(url: string, opts?: SubscriptionAdd): Promise<Subscription>;
+  /** `name: ''` goes back to the provider's title. At least one field. */
+  editSubscription(id: string, edit: SubscriptionEdit): Promise<Subscription>;
+  /** Rejects with `busy` when it is already updating. */
+  refreshSubscription(id: string): Promise<Subscription>;
+  /** Removes it and all its servers. Rejects with `busy` while one of its servers is in use and connected. */
+  deleteSubscription(id: string): Promise<Ack>;
   /** Subscribes to engine events; resolves to an unsubscribe function. */
   onEvent(handler: (event: EngineEvent) => void): Promise<() => void>;
   dev?: DevControls;

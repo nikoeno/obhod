@@ -75,9 +75,10 @@ type server struct {
 	runCtx  context.Context    // the context given to the engine's Run
 	stopRun context.CancelFunc // ends it (POST /shutdown)
 
-	routes   map[string]map[string]handlerFunc
-	idRoutes map[string]map[string]handlerFunc // /servers/{id}[/suffix], keyed by the suffix ("" or "activate")
-	siteByID map[string]handlerFunc            // /sites/{domain}, keyed by method
+	routes    map[string]map[string]handlerFunc
+	idRoutes  map[string]map[string]handlerFunc // /servers/{id}[/suffix], keyed by the suffix ("" or "activate")
+	subRoutes map[string]map[string]handlerFunc // /subscriptions/{id}[/suffix], keyed by the suffix ("" or "refresh")
+	siteByID  map[string]handlerFunc            // /sites/{domain}, keyed by method
 
 	streams   atomic.Int32
 	authFails atomic.Int64
@@ -119,6 +120,8 @@ func newServer(eng engine, token string, version string, log *slog.Logger, runCt
 
 		apiPrefix + "/sites": {http.MethodGet: s.noBody(s.getSites), http.MethodPost: s.postSite},
 
+		apiPrefix + "/subscriptions": {http.MethodGet: s.noBody(s.getSubscriptions), http.MethodPost: s.postSubscription},
+
 		apiPrefix + "/desync":         {http.MethodGet: s.noBody(s.getDesync), http.MethodPost: s.postDesync},
 		apiPrefix + "/desync/search":  {http.MethodPost: s.postDesyncSearch},
 		apiPrefix + "/desync/presets": {http.MethodGet: s.noBody(s.getDesyncPresets)},
@@ -127,6 +130,10 @@ func newServer(eng engine, token string, version string, log *slog.Logger, runCt
 	s.idRoutes = map[string]map[string]handlerFunc{
 		"":         {http.MethodDelete: s.noBody(s.deleteServer)},
 		"activate": {http.MethodPost: s.postActivateServer},
+	}
+	s.subRoutes = map[string]map[string]handlerFunc{
+		"":        {http.MethodPatch: s.patchSubscription, http.MethodDelete: s.noBody(s.deleteSubscription)},
+		"refresh": {http.MethodPost: s.postRefreshSubscription},
 	}
 	// Streams end with a final shutdown event whatever stops the app (the
 	// shutdown endpoint, a signal, the parent process).
@@ -262,6 +269,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		methods, ok = s.serverRoute(r)
 	}
 	if !ok {
+		methods, ok = s.subscriptionRoute(r)
+	}
+	if !ok {
 		methods, ok = s.siteRoute(r)
 	}
 	if !ok {
@@ -291,15 +301,29 @@ func loggedPath(p string) string {
 	if rest, found := strings.CutPrefix(p, apiPrefix+"/sites/"); found && rest != "" {
 		return apiPrefix + "/sites/{domain}" // a site the user named never reaches the log
 	}
+	if rest, found := strings.CutPrefix(p, apiPrefix+"/subscriptions/"); found && rest != "" {
+		return idPath(apiPrefix+"/subscriptions/", rest) // a subscription id never reaches the log either
+	}
 	rest, found := strings.CutPrefix(p, apiPrefix+"/servers/")
 	if !found || rest == "" || rest == "test" {
 		return p
 	}
+	return idPath(apiPrefix+"/servers/", rest)
+}
+
+// idPath is prefix + "{id}", keeping a suffix after the id's segment. A suffix
+// that is not a known word is shown as {suffix}, so nothing typed into the
+// path reaches the log.
+func idPath(prefix, rest string) string {
 	_, suffix, hasSuffix := strings.Cut(rest, "/")
-	if hasSuffix {
-		return apiPrefix + "/servers/{id}/" + suffix
+	if !hasSuffix {
+		return prefix + "{id}"
 	}
-	return apiPrefix + "/servers/{id}"
+	switch suffix {
+	case "activate", "refresh", "":
+		return prefix + "{id}/" + suffix
+	}
+	return prefix + "{id}/{suffix}"
 }
 
 // serverRoute matches /api/v1/servers/{id} and /api/v1/servers/{id}/activate.
@@ -312,6 +336,23 @@ func (s *server) serverRoute(r *http.Request) (map[string]handlerFunc, bool) {
 	}
 	id, suffix, _ := strings.Cut(rest, "/")
 	m, known := s.idRoutes[suffix]
+	if !known || !serverIDShape(id) {
+		return nil, false
+	}
+	r.SetPathValue("id", id)
+	return m, true
+}
+
+// subscriptionRoute matches /api/v1/subscriptions/{id} and
+// /api/v1/subscriptions/{id}/refresh, with the same id shape as a server's
+// (16 lowercase hex characters); any other id is no route (404).
+func (s *server) subscriptionRoute(r *http.Request) (map[string]handlerFunc, bool) {
+	rest, found := strings.CutPrefix(r.URL.Path, apiPrefix+"/subscriptions/")
+	if !found || rest == "" {
+		return nil, false
+	}
+	id, suffix, _ := strings.Cut(rest, "/")
+	m, known := s.subRoutes[suffix]
 	if !known || !serverIDShape(id) {
 		return nil, false
 	}
@@ -935,6 +976,8 @@ func (s *server) eventPayload(ev pc.Event) (string, any) {
 		return "traffic", b
 	case pc.EventDesync:
 		return "desync", desyncEventPayload(ev.Desync)
+	case pc.EventSubscription:
+		return "subscription", subscriptionEventPayload(ev.Subscription)
 	}
 	return "", nil
 }

@@ -164,6 +164,7 @@ type fakeChecker struct {
 	// subscribed is set by Subscribe. Like the real checker, publish announces
 	// a table only to a subscriber that exists at that moment.
 	subscribed bool
+	tableCalls int // calls of Table (every reload makes one)
 }
 
 func (f *fakeChecker) Run(ctx context.Context) error {
@@ -175,7 +176,12 @@ func (f *fakeChecker) Run(ctx context.Context) error {
 	f.log.add("checker.stop")
 	return ctx.Err()
 }
-func (f *fakeChecker) Table() route.Table { f.mu.Lock(); defer f.mu.Unlock(); return f.table }
+func (f *fakeChecker) Table() route.Table {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tableCalls++
+	return f.table
+}
 func (f *fakeChecker) Subscribe() (<-chan route.Table, func()) {
 	f.mu.Lock()
 	f.subscribed = true
@@ -638,7 +644,10 @@ func TestTableChangeWhileDisconnectedRestartsNothing(t *testing.T) {
 			t.Fatalf("process operation while disconnected: %s", h.ops())
 		}
 	}
-	if h.checks == 0 {
+	h.mu.Lock()
+	checked := h.checks
+	h.mu.Unlock()
+	if checked == 0 {
 		t.Fatal("the new config was not checked")
 	}
 }

@@ -61,6 +61,14 @@ watch(
       </div>
     </div>
 
+    <h2>{{ t.subscriptions.title }}</h2>
+    <dl class="facts wide">
+      <template v-for="r in t.subscriptions.rows" :key="r.term">
+        <dt>{{ r.term }}</dt>
+        <dd>{{ r.text }}</dd>
+      </template>
+    </dl>
+
     <h2>Engine processes</h2>
     <ProcessList />
 

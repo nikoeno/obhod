@@ -1,0 +1,5 @@
+happ://routing/onadd/AAAA
+HAPP://ROUTING/add/BBBB
+happ://other-directive
+trojan://fake-password-1@192.0.2.2:443?sni=example.com#Trojan%20two
+ss://YWVzLTI1Ni1nY206ZmFrZS1wYXNzd29yZC0z@192.0.2.3:8388#SS%20three

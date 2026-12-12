@@ -1,0 +1,44 @@
+status: 200
+redirects: 0
+body bytes: 1074
+format: plain
+header <other>: 1
+header Content-Length: 1
+header Content-Type: 1
+header Date: 1
+header Profile-Title: 1
+header Profile-Update-Interval: 1
+header Subscription-Userinfo: 1
+flag encrypt-tag: no
+flag subscription-userinfo: yes
+flag subscription-userinfo base64: yes
+flag profile-title: yes
+flag profile-title base64: no
+flag profile-update-interval: yes
+flag profile-update-interval base64: no
+scheme happ: 2
+scheme hysteria2: 1
+scheme socks: 1
+scheme socks5: 1
+scheme ss: 1
+scheme trojan: 1
+scheme tuic: 1
+scheme vless: 3
+scheme vmess: 2
+type grpc: 1
+type tcp: 2
+type ws: 1
+type xhttp: 1
+security none: 1
+security reality: 1
+security tls: 3
+encryption <other>: 1
+encryption mlkem: 1
+encryption none: 1
+vmess-undecodable: 1
+metadata profile-title: 1
+metadata profile-update-interval: 1
+metadata subscription-userinfo: 1
+happ kind routing: 2
+blank lines: 1
+other lines: 2

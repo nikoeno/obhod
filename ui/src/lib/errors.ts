@@ -1,7 +1,7 @@
 // Error mapping (docs/UI.md section 10): engine / Rust error codes to the one sentence and the one
 // suggested action the user sees. The sentences live in design/copy.ts.
 
-import { errors as errorCopy, switchFailed, unknownError, type ErrorAction } from '../../design/copy';
+import { errors as errorCopy, lastErrors, lastErrorUnknown, subscriptionErrors, switchFailed, unknownError, type ErrorAction } from '../../design/copy';
 import type { ConnState } from '../backend/types';
 
 /** Anything with a code: the engine's `state.error` body or a `BackendError`. */
@@ -54,3 +54,42 @@ export function explainWarning(text: string): { why: string; todo: string } {
 
 /** The engine says "unknown network" until it has identified the network. */
 export const isLearning = (label: string | undefined): boolean => !label || label === 'unknown network';
+
+/** What the user was doing when a subscription call failed. */
+export type SubscriptionCtx = 'add' | 'edit' | 'refresh' | 'remove';
+
+/**
+ * The sentence for a failed subscription call (docs/UI.md section 10). Always the app's own fixed text: the Rust side
+ * already replaced the engine's, and nothing here quotes the pasted address. `invalid_input` has two sentences
+ * (the shape, and "too long"); the Rust side keeps only those two.
+ */
+export function subscriptionErrorText(e: { code?: string; message?: string } | null | undefined, ctx: SubscriptionCtx): string {
+  switch (e?.code) {
+    case 'invalid_input':
+      return e.message === subscriptionErrors.tooLong ? subscriptionErrors.tooLong : subscriptionErrors.invalid_input;
+    case 'subscription_encrypted':
+      return subscriptionErrors.subscription_encrypted;
+    case 'duplicate':
+      return subscriptionErrors.duplicate;
+    case 'limit_reached':
+      return subscriptionErrors.limit_reached;
+    case 'busy':
+      return ctx === 'refresh' ? subscriptionErrors.busy : ctx === 'remove' ? subscriptionErrors.busyRemove : subscriptionErrors.busyAny;
+    case 'not_found':
+      return subscriptionErrors.not_found;
+    case 'too_large':
+      return subscriptionErrors.too_large;
+    case 'bad_request':
+      return ctx === 'add' || ctx === 'edit' ? subscriptionErrors.badName : subscriptionErrors.badRequest;
+    case 'engine_unreachable':
+      return errorCopy.engine_unreachable!.sentence;
+    default:
+      return subscriptionErrors.generic;
+  }
+}
+
+/** The sentence for a subscription's `lastError` ('' for none, a generic one for a code this version does not know). */
+export function lastErrorText(code: string | undefined): string {
+  if (!code) return '';
+  return lastErrors[code] ?? lastErrorUnknown;
+}

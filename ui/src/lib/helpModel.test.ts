@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { pages } from '../../design/copy';
 import { processRows, recoverySteps, settingsLinks, stateTone, stateWord, versionRows } from './helpModel';
 
 describe('processRows', () => {
@@ -36,5 +37,12 @@ describe('static help content', () => {
   it('links to real settings tabs and points at docs/RECOVERY.md', () => {
     expect(settingsLinks.map((l) => l.tab)).toEqual(['detour', 'advanced', 'about']);
     expect(recoverySteps.at(-1)!.text).toContain('docs/RECOVERY.md');
+  });
+
+  it('explains subscriptions without quoting an address', () => {
+    const rows = pages.help.subscriptions.rows;
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+    expect(rows.some((r) => r.text.includes('happ://crypt'))).toBe(true);
+    expect(rows.every((r) => r.term && r.text && !/https:\/\/[a-z0-9]/i.test(r.text))).toBe(true);
   });
 });

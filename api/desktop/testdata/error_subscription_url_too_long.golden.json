@@ -1,0 +1,4 @@
+{
+  "error": "The subscription URL is too long.",
+  "code": "invalid_input"
+}

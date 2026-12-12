@@ -53,6 +53,7 @@ type Lab struct {
 	mu        sync.Mutex
 	current   string
 	sites     map[string]Site
+	subHosts  []SubHost // AddSubscriptionHost: closed in teardown
 	zone      map[string][]netip.Addr
 	nextSite  int
 	doh       *fakedns.Server
@@ -418,6 +419,9 @@ func (l *Lab) teardown() {
 	for _, s := range l.sites {
 		s.Server.Close()
 	}
+	for _, h := range l.subHosts {
+		h.Server.Close()
+	}
 	l.mu.Unlock()
 	for _, s := range []*fakedns.Server{l.doh, l.public} {
 		if s != nil {
@@ -555,9 +559,16 @@ func (l *Lab) AddSite(name string, s faultserver.Spec) Site {
 	}))
 	site := Site{Addr: srv.Addr, Server: srv}
 	l.sites[name] = site
-	for _, h := range s.Hosts {
+	l.addZoneLocked(a, s.Hosts...)
+	return site
+}
+
+// addZoneLocked maps every name in hosts (IP literals are skipped: they are certificate hosts, not
+// names) to a in the DoH zone, the ISP resolvers and the VPS's resolver. l.mu must be held.
+func (l *Lab) addZoneLocked(a netip.Addr, hosts ...string) {
+	for _, h := range hosts {
 		if _, err := netip.ParseAddr(h); err == nil {
-			continue // an IP host in the certificate, not a name
+			continue
 		}
 		h = strings.TrimSuffix(strings.ToLower(h), ".")
 		l.zone[h] = append(l.zone[h], a)
@@ -572,7 +583,6 @@ func (l *Lab) AddSite(name string, s faultserver.Spec) Site {
 	for _, i := range l.isps {
 		i.dns.SetZone(z)
 	}
-	return site
 }
 
 // Site returns a site added with AddSite.

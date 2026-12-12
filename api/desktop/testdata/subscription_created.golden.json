@@ -1,0 +1,22 @@
+{
+  "id": "00000000000000b1",
+  "name": "Subscription 1",
+  "host": "sub.example.com",
+  "addedAt": "2026-10-31T12:01:00Z",
+  "state": "updating",
+  "autoUpdate": true,
+  "intervalHours": 24,
+  "lastAttemptAt": "0001-01-01T00:00:00Z",
+  "lastSuccessAt": "0001-01-01T00:00:00Z",
+  "nextUpdateAt": "2026-10-31T12:01:00Z",
+  "lastError": "",
+  "usage": null,
+  "counts": {
+    "servers": 0,
+    "skippedUnsupported": 0,
+    "skippedInvalid": 0,
+    "skippedDuplicate": 0,
+    "truncated": 0,
+    "ignored": 0
+  }
+}

@@ -139,11 +139,24 @@ Few settings by design. Tabs:
 | Tab | Settings / actions | Notes |
 |---|---|---|
 | General | Start the app when I sign in (on/off); Connect automatically when the app starts (on/off); Close button hides to tray (on/off); Language | UI-side settings, stored by the Tauri app |
-| Detour server (**prototyped 2026-10-31**) | A list of servers (name, protocol; host and port hidden behind **Show address**) with an **Active** marker and **Make active** and **Remove** (with a confirmation) per server; **Add server** opens a dialog (paste a link or a sing-box JSON object, optional name, **Test** checks it offline first, **Add**; errors appear inline in plain words and the pasted text is gone once the dialog closes); a "Ready" / "Missing" pill (Missing when none is active); "N of 20 servers". The optional extra proxy (`proxy` outbound) is not managed in v1 (a "later" row) | `GET/POST /servers`, `POST /servers/{id}/activate`, `DELETE /servers/{id}`, `POST /servers/test`. The engine writes the secrets; the pasted text is never shown again and never logged. **Test** answers only a code (`invalid_input`, `unsupported_protocol`), so its sentence is the UI's; **Add** shows the engine's own fixed sentence. A new server is never active by itself: after **Add** the focus lands on its **Make active**. **Make active** while connected restarts the tunnel once (about a second; it may wait up to 30 s after the last restart) and **Remove** of the active server needs a disconnect first (the confirmation says so; the engine answers `busy`). While the app is starting or stopping the server buttons are disabled (the engine answers `busy`) |
+| Detour server (**prototyped 2026-10-31**) | A list of servers (name, protocol; host and port hidden behind **Show address**) with an **Active** marker and **Make active** and **Remove** (with a confirmation) per server; **Add server** opens a dialog (paste a link or a sing-box JSON object, optional name, **Test** checks it offline first, **Add**; errors appear inline in plain words and the pasted text is gone once the dialog closes); a "Ready" / "Missing" pill (Missing when none is active); "N of 20 servers". The optional extra proxy (`proxy` outbound) is not managed in v1 (a "later" row) | `GET/POST /servers`, `POST /servers/{id}/activate`, `DELETE /servers/{id}`, `POST /servers/test`. The engine writes the secrets; the pasted text is never shown again and never logged. **Test** answers only a code (`invalid_input`, `unsupported_protocol`), so its sentence is the UI's; **Add** shows the engine's own fixed sentence. A new server is never active by itself: after **Add** the focus lands on its **Make active**. **Make active** while connected restarts the tunnel once (about a second; it may wait up to 30 s after the last restart) and **Remove** of the active server needs a disconnect first (the confirmation says so; the engine answers `busy`). While the app is starting or stopping the server buttons are disabled (the engine answers `busy`). Subscriptions (implemented 2026-11-08): see "Subscriptions in Detour server" below |
 | Advanced | Block QUIC (on/off); Allow other DNS query types (`dns.allow_other_query_types`); log level | Each change needs a restart of the engine; the UI says so and offers **Restart now**. Writing `app.yaml` from the UI is open (section 12) |
 | About | version of the UI and of `splitter`, licenses of the bundled programs, **Check for updates** (opens the release page in the browser; no automatic network calls) | `GET version` |
 
 Bottom of every tab: **Quit Obhod** (stops the engine and exits).
+
+#### Subscriptions in Detour server
+
+Status: **implemented** 2026-11-08 (`docs/tasks/09-happ-subscriptions.md` M7; engine contract: `api/desktop/API.md`, "Subscriptions", decisions 45-53). All text is in `ui/design/copy.ts`; the wording below was the intent and the copy file is the final text.
+
+- **Adding.** The same **Add server** dialog takes a subscription URL. When the pasted text is one `https://` URL (`addServerModel` detects it), the dialog switches to subscription mode: it says "This is a subscription. The app will add its servers and keep them up to date.", shows an optional name, and a checkbox **Update automatically** (on by default, decision 48) with this disclosure next to it, always visible, not behind a link: "Each update connects to your provider directly, not through the detour. Your provider sees your real address, and your internet provider can see which provider you use. Turn this off to update only when you press Refresh." **Test** is hidden in this mode (there is no offline test of a subscription). **Add** sends `POST /subscriptions` and closes the dialog with a toast "Adding the subscription…"; the result arrives as a `subscription` event (a second toast with the server count, or the error sentence of section 10). The pasted URL is cleared on success and on close, never shown again and never logged; a double click on **Add** sends one request.
+- **A `happ://crypt` link** pasted into the dialog is refused inline (`subscription_encrypted`): "This is an encrypted Happ link. Ask your provider for the plain subscription URL." Nothing is stored.
+- **The list.** Servers are grouped: manual servers first (as today), then one group per subscription with its name, host behind **Show address**, data used and total (`usage`, "unlimited" when `total` is 0), expiry date (or none), "Updated 2 hours ago" (`lastSuccessAt`), the next update or "Automatic updates off", and a line in plain words for the counts when one is above zero, for example "3 servers were skipped: 2 need a feature this app does not have yet, 1 was already in the list." (`skippedUnsupported`: "need a feature this app does not have yet"; `skippedInvalid`: "could not be read"; `skippedDuplicate`: "already in the list"; `truncated`: "over the limit of 100"; `ignored` provider settings are not shown as a problem). The group has **Refresh** (disabled with "Updating…" while `state` is `updating`), an **Update automatically** switch (`PATCH`, with the same disclosure), **Rename** and **Remove subscription** (confirmation: "Remove this subscription and its N servers?"; while connected and one of them is in use the confirmation says to disconnect first, and the engine answers `busy`). A failed last update shows its sentence (section 10) under the group header until the next success.
+- **Stale servers.** A server with `stale: true` stays in its group with a muted **No longer offered** tag and the line "Your provider no longer lists this server. It stays while you use it and goes away at the next update after you switch."
+- **Remove is blocked** for a subscription's servers: the per-server **Remove** button is not shown in a subscription group; the group's **Remove subscription** is the only way (the engine answers `subscription_managed` otherwise). **Make active** works as for manual servers.
+- **Counts and limits.** The pill reads "N of 20 servers" for manual servers only, and "N of 5 subscriptions" appears once there is one.
+- **Size.** The list must stay usable with 100+ servers: groups can be collapsed (the group with the active server starts open), and rows are plain text without per-row requests.
+- **Live updates.** On every `subscription` event the store refetches `GET /subscriptions`, and on `idle` also `GET /servers`. The fake backend implements the new calls and `DevPanel` can trigger each result.
 
 ### 5.5 Help
 
@@ -154,6 +167,7 @@ Bottom of every tab: **Quit Obhod** (stops the engine and exits).
 | **Show engine log** | read-only viewer with tabs per process: splitter, sing-box, desync engine; **Copy** button | `GET logs?name=` |
 | **Export diagnostics…** | saves a zip (version, state, warnings, process states, last log lines) to a place the user picks; host names stripped unless debug is on; nothing is uploaded | **not built:** the UI is not designed (section 12, question 9) |
 | **Recovery** | link to the steps in `docs/RECOVERY.md`, shown in-app | |
+| **Subscriptions** (built 2026-11-08) | four short rows between "How it works" and the engine processes: what a subscription is, that updates go straight to the provider, what is not supported (encrypted Happ links, provider-sent settings, JSON and Clash lists, XHTTP and mKCP), and that its servers are removed with the subscription (`pages.help.subscriptions` in `ui/design/copy.ts`) | – |
 
 Built (Stage B, 2026-11-01): Help shows the three path cards, the engine processes with their states (`Snapshot.Processes`, live), the log viewer inline (**Show engine log**, tabs splitter / sing-box / desync engine, **Refresh**, **Copy**; `GET logs?name=`), the versions (UI, `splitter`, sing-box, desync engine, control API; `GET version`), buttons to Settings → Detour server / Advanced / About, and the Windows recovery steps. **Open logs folder** is disabled with a "later" badge (no command opens a folder yet); **Export diagnostics…** is not shown.
 
@@ -176,6 +190,7 @@ Built (Stage B, 2026-11-01): Help shows the three path cards, the engine process
 | View logs | Help | `GET logs?name=` |
 | Export diagnostics | Help | local file only |
 | Add / make active / remove / test a server | First run, Settings → Detour server | `POST /servers`, `POST /servers/{id}/activate`, `DELETE /servers/{id}`, `POST /servers/test` |
+| Add / refresh / remove a subscription | Settings → Detour server (the Add server dialog) | `POST /subscriptions`, `POST /subscriptions/{id}/refresh`, `DELETE /subscriptions/{id}` |
 | Restart engine | "no engine" state, Settings → Advanced | UI restarts the `splitter` sidecar |
 | Quit | tray, Settings | `POST shutdown`, then the UI exits |
 
@@ -225,7 +240,26 @@ Notifications (OS toasts, can be turned off in General): connected, disconnected
 | Activation could not be applied while connected (`state.error`, `connect_failed` while `state` is `connected`) | "The new server could not be used. The previous server is still in place." (banner on Home and a toast) | pick another server |
 | Any other connect failure (`connect_failed` while disconnected) | "Could not connect. See the engine log for details." | Try again; **Show engine log** |
 | sing-box gave up (disconnected after a failure) | "The connection stopped unexpectedly." | Try again; **Show engine log** |
+| `subscription_encrypted` | "This is an encrypted Happ link. Ask your provider for the plain subscription URL." | paste the plain `https://` URL |
+| `subscription_managed` | "This server comes from a subscription. Remove the subscription instead." | Remove subscription |
+| `invalid_input` on `POST /subscriptions` | "Use the subscription's https:// address, without a user name or password." | fix the pasted URL |
+| `invalid_input` on `POST /subscriptions`, the address is over 2 KiB | "The subscription URL is too long." | paste the real subscription address |
+| `duplicate` on `POST /subscriptions` | "This subscription is already in the list." | – |
+| `limit_reached` on `POST /subscriptions` | "You can add up to 5 subscriptions. Remove one first." | Settings → Detour server |
+| `busy` on a subscription refresh | "This subscription is already updating." | wait |
+| `lastError` `network` | "Could not reach your provider. Your servers were kept." | Refresh later |
+| `lastError` `tls` | "Could not open a secure connection to your provider. Your servers were kept." | Refresh later; ask the provider |
+| `lastError` `http_status` | "Your provider refused the request. The subscription may have expired. Your servers were kept." | check the subscription with the provider |
+| `lastError` `too_large` | "Your provider sent more than this app accepts. Your servers were kept." | ask the provider |
+| `lastError` `blocked_address` | "The subscription points to a local or private address, which the app does not allow." | ask the provider for a public address |
+| `lastError` `encrypted` | "Your provider sent an encrypted list that only Happ can read. Ask for a plain subscription." | ask the provider |
+| `lastError` `format` | "Your provider sent a format this app cannot read. Your servers were kept." | ask the provider for a link list (base64 or text) |
+| `lastError` `empty` | "Your provider sent an empty list. Your servers were kept." | Refresh later |
+| `lastError` `no_usable` | "None of your provider's servers can be used by this app. Your servers were kept." | see the skipped counts |
+| unknown `lastError` code | "The last update failed. Your servers were kept." | Refresh later |
 | API unreachable | "The engine is not running." | Restart engine |
+
+Where a subscription sentence appears (`ui/src/lib/errors.ts`, `subscriptionErrorText`): `invalid_input` on add has two sentences, the shape one above and "too long" (the Rust side keeps only those two and the UI picks by the message). Errors of **Add** and **Rename** stay inline in their dialog. Errors of **Refresh**, the automatic-update switch and **Remove** are a toast. A failed update that the user started in the window also gives a toast with its `lastError` sentence, and every failed update (scheduled ones too, which give no toast) shows that sentence under the group header until the next success.
 
 ## 11. Mapping to the control API (M12)
 
@@ -239,6 +273,7 @@ Notifications (OS toasts, can be turned off in General): connected, disconnected
 | live updates (state, table diffs, check, traffic tick, final `shutdown`) | `GET /api/v1/events` (SSE) |
 | buttons | `POST connect`, `disconnect`, `check-now`, `shutdown` |
 | servers list, add, make active, remove, offline test | `GET/POST /api/v1/servers`, `POST /api/v1/servers/{id}/activate`, `DELETE /api/v1/servers/{id}`, `POST /api/v1/servers/test` (milestone 4; no event kind, refetch the list after each call) |
+| subscriptions: list, add, rename, automatic updates, refresh, remove | `GET/POST /api/v1/subscriptions`, `PATCH /api/v1/subscriptions/{id}`, `POST /api/v1/subscriptions/{id}/refresh`, `DELETE /api/v1/subscriptions/{id}`; the `subscription` SSE event (refetch `GET /subscriptions`, and `GET /servers` on `idle`). Rust commands `subscriptions_*` in `commands.rs`; the URL never reaches a log or an error |
 
 The web frontend calls Tauri commands only; the Rust side is the only API client and holds the token (ADR 0003, decision 4).
 

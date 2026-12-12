@@ -1,0 +1,6 @@
+counts: {"servers":4,"skippedUnsupported":1,"skippedInvalid":1,"skippedDuplicate":0,"truncated":0,"ignored":0}
+servers:
+{"protocol":"socks","host":"192.0.2.30","port":1080,"engine":"singbox","name":"v2rayN form","outbound":{"password":"fake-password-30","server":"192.0.2.30","server_port":1080,"type":"socks","username":"fake-user","version":"5"}}
+{"protocol":"socks","host":"192.0.2.31","port":1080,"engine":"singbox","name":"Percent form","outbound":{"password":"fake/password-31","server":"192.0.2.31","server_port":1080,"type":"socks","username":"fake-user","version":"5"}}
+{"protocol":"socks","host":"192.0.2.32","port":1080,"engine":"singbox","name":"No auth","outbound":{"server":"192.0.2.32","server_port":1080,"type":"socks","version":"5"}}
+{"protocol":"socks","host":"2001:db8::33","port":1080,"engine":"singbox","name":"","outbound":{"server":"2001:db8::33","server_port":1080,"type":"socks","version":"5"}}

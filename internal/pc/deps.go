@@ -19,11 +19,13 @@ import (
 	"github.com/nikoejento/obhod/internal/lib/paths"
 	"github.com/nikoejento/obhod/internal/lib/proc"
 	"github.com/nikoejento/obhod/internal/lib/route"
+	"github.com/nikoejento/obhod/internal/lib/version"
 	"github.com/nikoejento/obhod/internal/pc/lib/clashapi"
 	"github.com/nikoejento/obhod/internal/pc/monitor"
 	"github.com/nikoejento/obhod/internal/pc/procman"
 	"github.com/nikoejento/obhod/internal/pc/singbox"
 	"github.com/nikoejento/obhod/internal/pc/status"
+	"github.com/nikoejento/obhod/internal/pc/subfetch"
 )
 
 // The small interfaces the App needs from its children and libs. The real
@@ -96,6 +98,13 @@ type deps struct {
 	// the polite settings of trialAnalyzerConfig, and returns the sites that were reached. nil: no automatic
 	// desync search (tests that do not exercise it).
 	trialProbe func(ctx context.Context, domains []string) (map[string]bool, error)
+	// subFetch downloads a subscription (subfetch.Fetcher over the uplink-following direct dialer and DoH).
+	// nil: every refresh fails with network.
+	subFetch subFetcher
+	// subClk is the clock of the subscription refresh loop; nil: clk (tests give it its own fake).
+	subClk clock.Clock
+	// rand returns a uniform number in [0, 1) for the refresh jitter; nil: math/rand/v2.
+	rand func() float64
 }
 
 // realDeps wires the real children and libs.
@@ -171,6 +180,17 @@ func realDeps(cfg Config, p paths.Paths) (*deps, error) {
 		return nil, fmt.Errorf("analyzer (desync search): %w", err)
 	}
 	d.trialProbe = directProbe(trial, lazy)
+	// Subscriptions are fetched from the physical uplink with DoH, connected or not (decision 46).
+	sf, err := subfetch.New(subfetch.Options{
+		Dialer:    lazy,
+		Resolver:  doh,
+		UserAgent: "obhod/" + version.Version, // decision 45: no device id, no Happ identity
+		Timeout:   cfg.Subscriptions.WithDefaults().FetchTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subscription fetcher: %w", err)
+	}
+	d.subFetch = sf
 	return d, nil
 }
 

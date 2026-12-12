@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::client::{Ack, Activated, Api, Desync, DesyncPreset, DesyncStarted, Logs,Server, ServerTest, SiteRule, TestRequest, Version};
+use crate::client::{Ack, Activated, Api, Desync, DesyncPreset, DesyncStarted, Logs, Server, ServerTest, SiteRule, Subscription, TestRequest, Version};
 use crate::engine::Manager;
 use crate::error::ApiError;
 use crate::sse::{EngineEvent, EventSink};
@@ -134,6 +134,35 @@ pub async fn servers_delete(state: State<'_, AppState>, id: String) -> Result<Ac
 #[tauri::command]
 pub async fn servers_test(state: State<'_, AppState>, request: TestRequest) -> Result<ServerTest, ApiError> {
     with_api(&state, |a| async move { a.test_server(&request).await }).await
+}
+
+#[tauri::command]
+pub async fn subscriptions_list(state: State<'_, AppState>) -> Result<Vec<Subscription>, ApiError> {
+    with_api(&state, |a| async move { a.subscriptions().await }).await
+}
+
+/// Adds a subscription from its `https://` address. The address is a secret: it is sent once, in the
+/// request body, and never logged, returned or put in an error. The first fetch runs in the engine;
+/// the result arrives as a `subscription` event.
+#[tauri::command]
+pub async fn subscriptions_add(state: State<'_, AppState>, url: String, name: Option<String>, auto_update: Option<bool>) -> Result<Subscription, ApiError> {
+    with_api(&state, |a| async move { a.add_subscription(&url, name.as_deref(), auto_update).await }).await
+}
+
+/// Renames (`name` `""` restores the provider's title) and/or switches automatic updates.
+#[tauri::command]
+pub async fn subscriptions_edit(state: State<'_, AppState>, id: String, name: Option<String>, auto_update: Option<bool>) -> Result<Subscription, ApiError> {
+    with_api(&state, |a| async move { a.edit_subscription(&id, name.as_deref(), auto_update).await }).await
+}
+
+#[tauri::command]
+pub async fn subscriptions_refresh(state: State<'_, AppState>, id: String) -> Result<Subscription, ApiError> {
+    with_api(&state, |a| async move { a.refresh_subscription(&id).await }).await
+}
+
+#[tauri::command]
+pub async fn subscriptions_delete(state: State<'_, AppState>, id: String) -> Result<Ack, ApiError> {
+    with_api(&state, |a| async move { a.delete_subscription(&id).await }).await
 }
 
 #[tauri::command]

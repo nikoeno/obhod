@@ -438,3 +438,47 @@ func parseVMessURL(s string) (Parsed, *Error) {
 	}
 	return finish(obj, cleanName(l.fragment))
 }
+
+// parseSocks handles socks://[user:password@]host:port#name and socks5://.
+// The user info is percent-encoded user:password, or base64(user:password)
+// as v2rayN writes it. Only SOCKS5 without TLS is possible.
+func parseSocks(s string) (Parsed, *Error) {
+	l, e := splitLink(s)
+	if e != nil {
+		return Parsed{}, e
+	}
+	host, port, e := l.hostPort()
+	if e != nil {
+		return Parsed{}, e
+	}
+	q := l.query
+	if sec := strings.ToLower(q.get("security")); sec != "" && sec != "none" {
+		return Parsed{}, unsupported("SOCKS over TLS is not supported.")
+	}
+	if q.flag("tls") {
+		return Parsed{}, unsupported("SOCKS over TLS is not supported.")
+	}
+	switch strings.ToLower(q.get("type", "net")) {
+	case "", "tcp", "raw":
+	default:
+		return Parsed{}, unsupported("This transport is not supported by the built-in engine.")
+	}
+	obj := map[string]any{"type": "socks", "server": host, "server_port": port, "version": "5"}
+	if l.user != "" {
+		user := l.user
+		if !strings.Contains(user, ":") {
+			dec, ok := decodeB64(user)
+			if !ok || !strings.Contains(dec, ":") {
+				return Parsed{}, invalid("The link's user name and password are not valid.")
+			}
+			user = dec
+		}
+		name, password, _ := strings.Cut(user, ":")
+		if name == "" || password == "" {
+			return Parsed{}, invalid("The link's user name and password are not valid.")
+		}
+		obj["username"] = name
+		obj["password"] = password
+	}
+	return finish(obj, cleanName(l.fragment))
+}

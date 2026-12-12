@@ -7,11 +7,11 @@
 | Binary | splitter |
 | Purpose | the splitter app: command line in front of the PC composition module (gateway for the desktop UI, ADR 0004) |
 | Consumers | cmd/splitter |
-| Children | â€“ |
-| Uses libs | â€“ |
+| Children | – |
+| Uses libs | – |
 | Uses modules | internal/pc, internal/pc/status, internal/lib/route, internal/lib/paths, internal/lib/version, internal/lib/netif (tests only), internal/lib/checker/lists (tests only) |
-| Build tags | â€“ |
-| Status | implemented: CLI and control API (ADR 0004 milestone 3, `internal/pc/PLAN.md` M12) and server-management endpoints (ADR 0004 milestone 4, `internal/pc/PLAN.md` M13); contracts below, approved by the human 2026-10-31; per-site rules (`/sites`, user-approved 2026-11-01, Go side only) |
+| Build tags | – |
+| Status | implemented: CLI and control API (ADR 0004 milestone 3, `internal/pc/PLAN.md` M12) and server-management endpoints (ADR 0004 milestone 4, `internal/pc/PLAN.md` M13); contracts below, approved by the human 2026-10-31; per-site rules (`/sites`, user-approved 2026-11-01, Go side only); subscriptions (`/subscriptions`, the `subscription` event, decisions 45-53): implemented 2026-11-08 (`docs/tasks/09-happ-subscriptions.md` M6, contract 2026-11-08; the UI is M7 and the lab M8, both implemented 2026-11-08) |
 
 ## Responsibility
 
@@ -112,7 +112,7 @@ splitter run --ui --token-file PATH [--listen ADDR] [--addr-file PATH] [--error-
 - No CORS: no `Access-Control-*` header on any response; `OPTIONS` gets 405. Every response (errors too) carries `Content-Security-Policy: default-src 'self'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
 - Timeouts: `ReadHeaderTimeout` 5 s, `ReadTimeout` 10 s, `WriteTimeout` 15 s, `IdleTimeout` 60 s, `MaxHeaderBytes` 16 KiB. The SSE handler clears its own write deadline (`http.ResponseController`).
 - Request body: at most 64 KiB (`http.MaxBytesReader`), else 413 `too_large`. A body is optional on POSTs; if present it must be JSON (`Content-Type: application/json`, else 415 `bad_request`) with no unknown fields (400 `bad_request`). GETs take no body.
-- Check order: Host (403) â†’ Bearer token (401) â†’ route and method (404, 405 with `Allow`) â†’ body â†’ handler. An unknown path without a token is 401, so paths cannot be probed.
+- Check order: Host (403) → Bearer token (401) → route and method (404, 405 with `Allow`) → body → handler. An unknown path without a token is 401, so paths cannot be probed.
 - At most 4 open event streams (the 5th gets 429 `busy`).
 - All paths are under `/api/v1/`. JSON is UTF-8, `Content-Type: application/json; charset=utf-8`.
 
@@ -132,15 +132,17 @@ Error body (except 401): `{ "error": "<sentence for the user>", "code": "<code>"
 |---|---|---|
 | `bad_request` | 400, 415 | malformed JSON, unknown field, wrong type, bad `name`, bad domain in `check-now`, a missing `input`, `id` and `input` both or neither, a missing `domain` or `action` in `POST /sites`, a missing `preset` in `POST /desync` |
 | `forbidden` | 403 | wrong `Host` |
-| `not_found` | 404 | unknown path; unknown server id (an id that is not 16 lowercase hex characters is also 404); `DELETE /sites/{domain}` with no rule for that site |
+| `not_found` | 404 | unknown path; unknown server id (an id that is not 16 lowercase hex characters is also 404); `DELETE /sites/{domain}` with no rule for that site; unknown subscription id (same shape rule) |
 | `unknown_domain` | 404 | `check-now`: none of the domains is in the table |
 | `method_not_allowed` | 405 | wrong method (`Allow` is set) |
-| `busy` | 409, 429 | 409: `connect` while disconnecting, a server call during a connect or disconnect, deleting the active server while connected, `POST /desync/search` while a search runs or the app is not connected; 429: too many event streams |
+| `busy` | 409, 429 | 409: `connect` while disconnecting, a server call during a connect or disconnect, deleting the active server while connected, `POST /desync/search` while a search runs or the app is not connected; `POST /subscriptions/{id}/refresh` while that subscription is updating, `DELETE /subscriptions/{id}` while one of its servers is active and the app is connected (or during a connect or disconnect); 429: too many event streams |
 | `too_large` | 413 | body over 64 KiB; a server link or JSON over 32 KiB |
-| `invalid_input` | 422 | server calls: malformed or incomplete link or JSON, forbidden keys, or the sing-box dry run failed; site calls: the domain is not a plain domain name (URL, path, port, IP address, wildcard inside, empty after cleaning) or the action is not `direct`, `desync`, `tunnel` or `block`; `POST /desync`: the preset is not `auto`, `custom` (only with a strategy in `app.yaml`) or a catalogue id |
+| `invalid_input` | 422 | server calls: malformed or incomplete link or JSON, forbidden keys, or the sing-box dry run failed; site calls: the domain is not a plain domain name (URL, path, port, IP address, wildcard inside, empty after cleaning) or the action is not `direct`, `desync`, `tunnel` or `block`; `POST /desync`: the preset is not `auto`, `custom` (only with a strategy in `app.yaml`) or a catalogue id; `POST /subscriptions`: the URL is not `https://`, has user info, has no host, is over 2 KiB, or is an IP literal in a blocked range (decision 51) |
 | `unsupported_protocol` | 422 | server calls: a protocol, transport, cipher or option this version cannot use (including Xray-only ones) |
-| `duplicate` | 409 | `POST /servers`: same protocol, host, port and credential already stored |
-| `limit_reached` | 409 | `POST /servers`: 20 servers stored; `POST /sites`: 500 rules stored (an update of an existing rule still works) |
+| `duplicate` | 409 | `POST /servers`: same protocol, host, port and credential already stored (manual or a subscription's); `POST /subscriptions`: the same URL is already stored |
+| `limit_reached` | 409 | `POST /servers`: 20 manual servers stored; `POST /sites`: 500 rules stored (an update of an existing rule still works); `POST /subscriptions`: 5 subscriptions stored (decision 47) |
+| `subscription_managed` | 409 | `DELETE /servers/{id}` on a server that belongs to a subscription; remove the subscription instead (decision 49) |
+| `subscription_encrypted` | 422 | a `happ://crypt*` link in `POST /subscriptions` or `POST /servers` (and `POST /servers/test`'s `code`); the sentence asks for the plain subscription URL. Nothing is stored |
 | `not_auto` | 409 | `POST /desync/search` while a named preset (or custom) is selected; choose `auto` first (added 2026-11-01) |
 | `no_domains` | 409 | `POST /desync/search` when no site is routed to desync (added 2026-11-01) |
 | `program_missing` | 422 | `POST /desync` with a named preset whose fake payload file is not next to the engine; the same fixed sentence as the `state.error` code of that name (added 2026-11-01) |
@@ -164,16 +166,16 @@ The Rust side also produces `permission_denied` (UAC or pkexec cancelled) and `e
 
 | Method | Path | Request | Success | Errors |
 |---|---|---|---|---|
-| GET | `/api/v1/state` | â€“ | 200 State | 401 403 405 503 |
-| GET | `/api/v1/routes` | â€“ | 200 `[Route]` | same |
-| GET | `/api/v1/processes` | â€“ | 200 `[Process]` | same |
+| GET | `/api/v1/state` | – | 200 State | 401 403 405 503 |
+| GET | `/api/v1/routes` | – | 200 `[Route]` | same |
+| GET | `/api/v1/processes` | – | 200 `[Process]` | same |
 | GET | `/api/v1/logs?name=` | `name` = `splitter` \| `sing-box` \| `desync` | 200 `{name, lines}` | 400 `bad_request` |
-| GET | `/api/v1/version` | â€“ | 200 Version | same as state |
-| GET | `/api/v1/events` | â€“ | 200 `text/event-stream` | 429 `busy` |
+| GET | `/api/v1/version` | – | 200 Version | same as state |
+| GET | `/api/v1/events` | – | 200 `text/event-stream` | 429 `busy` |
 | POST | `/api/v1/connect` | none | 202 `{ok, state:"connecting"}`; 200 `{ok, state}` if already connecting or connected | 409 `busy` while disconnecting |
-| POST | `/api/v1/disconnect` | none | 202 `{ok, state:"disconnecting"}`; 200 `{ok, state}` if already disconnecting or disconnected | â€“ |
+| POST | `/api/v1/disconnect` | none | 202 `{ok, state:"disconnecting"}`; 200 `{ok, state}` if already disconnecting or disconnected | – |
 | POST | `/api/v1/check-now` | optional `{"domains": ["example.org"]}` | 202 `{ok:true, checking:true}` (also when a check already runs) | 400, 404 `unknown_domain` |
-| POST | `/api/v1/shutdown` | none | 200 `{ok:true}`, then the app shuts down | â€“ |
+| POST | `/api/v1/shutdown` | none | 200 `{ok:true}`, then the app shuts down | – |
 
 **State** (`GET /state`, and the `state` event payload):
 
@@ -230,6 +232,7 @@ Deviations from the old clickable mock (history; the mock is removed) that the U
 | `routes` | the route table changed (`route.Diff`) | `{ "changes": [ { "Domain", "From", "To", "At" } ] }`; `From` or `To` is `""` for an added or removed entry |
 | `check` | a check starts and ends | `{ "running": bool, "domains": [string] or null, "changed": int }` (`changed` only when `running` is false; `domains` echoes what the UI sent) |
 | `traffic` | every 2 s while connected | `{ "uploadTotal": int, "downloadTotal": int, "connections": int, "delta": { "<route>": int }, "Traffic": { "<route>": int }, "Savings": float, "At": "RFC3339" }` |
+| `subscription` | a subscription refresh is queued or starts, and ends (added 2026-11-08) | `{ "id": "9f2c41aa07d3e8b1", "state": "updating" \| "idle", "result": "" \| "ok" \| "<lastError code>", "counts": Counts }` (`counts` as in Subscription; `result` is `""` while updating). Never a name, host or URL |
 | `desync` | a desync preset search starts, tries a preset, ends (added 2026-11-01) | `{ "phase": "searching", "total": 6 }`, `{ "phase": "trying", "index": 2, "total": 6, "preset": "alt3-hostfakesplit" }`, `{ "phase": "done", "outcome": "chosen" \| "none" \| "inconclusive" \| "error" \| "canceled", "chosen": string, "fixed": int, "of": int }` (`fixed` of `of` searched sites are reached with `chosen`) |
 | `shutdown` | last event before the stream closes | `{}` |
 
@@ -357,7 +360,7 @@ Status: **implemented**; contract approved by the human on 2026-10-31, all twelv
 
 ### Scope in short
 
-The UI adds a tunnel server without hand-editing files: paste a share link (vless incl. Reality, trojan, ss, hy2/hysteria2, vmess, tuic) or one raw sing-box outbound JSON object. One active server, no groups, no failover. A new server is never activated automatically, not even the first one. Subscription URLs, the Xray sidecar (L11) and the `proxy` outbound are not part of v1; anything that needs Xray is `unsupported_protocol`. The input exists only in the request body, in memory and in the stored file; it is never logged and never returned.
+The UI adds a tunnel server without hand-editing files: paste a share link (vless incl. Reality, trojan, ss, hy2/hysteria2, vmess, tuic) or one raw sing-box outbound JSON object. One active server, no groups, no failover. A new server is never activated automatically, not even the first one. Subscription URLs (since 2026-11-08: "Subscriptions" below), the Xray sidecar (L11) and the `proxy` outbound are not part of v1; anything that needs Xray is `unsupported_protocol`. The input exists only in the request body, in memory and in the stored file; it is never logged and never returned.
 
 ### Endpoints
 
@@ -370,15 +373,17 @@ All under `/api/v1/`. Bodies are JSON with the 64 KiB limit above; no response c
   "host": "198.51.100.7", "port": 443, "active": true, "addedAt": "2026-10-31T10:00:00Z" }
 ```
 
+Added 2026-11-08 (subscriptions, additive): `"subscriptionId": ""` (the owning subscription's id; `""` for a manual server) and `"stale": false` (`true` only for a subscription's server that the last refresh no longer listed but that is active, decision 50). `protocol` may also be `socks`.
+
 `host` and `port` are returned in full (decision 17: loopback and token protected); the UI hides them behind a reveal by default. `engine` is `singbox` in v1.
 
 | Method | Path | Request | Success | Errors |
 |---|---|---|---|---|
-| GET | `/servers` | â€“ | 200 `[Server]`, oldest first, `[]` when none | 401 403 405 503 |
-| POST | `/servers` | `{ "input": string, "name"?: string }` (`input` = link or raw JSON; `name` 1-60 printable characters, default from the link fragment or `Server N`) | 201 Server, not activated | 400 `bad_request`, 413 `too_large`, 422 `invalid_input`, 422 `unsupported_protocol`, 409 `duplicate`, 409 `limit_reached` |
+| GET | `/servers` | – | 200 `[Server]`, oldest first, `[]` when none | 401 403 405 503 |
+| POST | `/servers` | `{ "input": string, "name"?: string }` (`input` = link or raw JSON; `name` 1-60 printable characters, default from the link fragment or `Server N`) | 201 Server, not activated | 400 `bad_request`, 413 `too_large`, 422 `invalid_input`, 422 `unsupported_protocol`, 422 `subscription_encrypted`, 409 `duplicate`, 409 `limit_reached` |
 | POST | `/servers/{id}/activate` | none | 200 `{ok:true, active:id, reloaded:false}` while disconnected or when already active; 202 `{ok:true, active:id, reloaded:true}` while connected (the reload runs, progress arrives as `state` events) | 404 `not_found`, 409 `busy` (connecting or disconnecting), 422 `invalid_input` (the dry run of the full config fails now) |
-| DELETE | `/servers/{id}` | â€“ | 200 `{ok:true}` | 404 `not_found`, 409 `busy` (the active server while connected, or any server while connecting or disconnecting) |
-| POST | `/servers/test` | `{ "id": string }` or `{ "input": string }` (exactly one) | 200 `{ "ok": bool, "protocol": string, "code": string }`; `code` is `""`, `invalid_input` or `unsupported_protocol` | 400, 404, 413 |
+| DELETE | `/servers/{id}` | – | 200 `{ok:true}` | 404 `not_found`, 409 `busy` (the active server while connected, or any server while connecting or disconnecting), 409 `subscription_managed` (a subscription's server, decision 49) |
+| POST | `/servers/test` | `{ "id": string }` or `{ "input": string }` (exactly one) | 200 `{ "ok": bool, "protocol": string, "code": string }`; `code` is `""`, `invalid_input`, `unsupported_protocol` or `subscription_encrypted` | 400, 404, 413 |
 
 - `test` is **offline** in v1: parse plus the same dry run, no connection to the server (decision 20; no `latencyMs`). `protocol` is filled whenever it is known, also with `ok:false`.
 - The `error` texts of `invalid_input`, `unsupported_protocol`, `duplicate` and `limit_reached` are fixed sentences from `internal/pc/servers` ("The link has no port."), never a value from the input; the gateway passes on only sentences the engine marked as safe (a `UserMessage()` method) and uses a default sentence per code otherwise. An input over 32 KiB (but a body under 64 KiB) is 413 `too_large`.
@@ -453,6 +458,67 @@ Status: **implemented** (Go side and the Settings page "Picky sites" tab). Same 
 
 `httptest` against the fake engine (which mirrors the preconditions of `pc`): golden JSON for `GET /desync` in each mode (also a running search and a search with no fixed site), the presets list, the answer of `POST /desync`, and every error body; validation (missing preset, unknown field, wrong type, unknown id, a path as a preset, 413, 415); `program_missing` and a fixed-sentence internal error that leaks no text of the engine's error; the search preconditions (not connected, not auto, no sites, running); the `desync` event shapes; the route payload with and without `desync`; no site name in any desync payload; no request body in the log; 401/403 on every route (the shared path list); 503 during shutdown.
 
+## Subscriptions (implemented 2026-11-08)
+
+Status: **implemented** 2026-11-08 (`docs/tasks/09-happ-subscriptions.md` M6; the UI is M7 and the lab M8, both implemented 2026-11-08). Contract of `docs/tasks/09-happ-subscriptions.md` M1 (2026-11-08), approved by the human on 2026-11-07 with decisions 45-53 below (the plan's D1-D9, each as recommended); the gateway code is M6. Same transport, auth, limits, error format and Host check as above. The logic is not in this module: the fetch is `internal/pc/subfetch`, parsing and storage are `internal/pc/servers` ("Subscriptions"), the pipeline, the loop and the event are `internal/pc` ("Subscriptions"). The gateway reaches the types through `pc.Subscription` and the extended `pc.Server` alias, so `Uses modules` does not change. The `engine` interface grows `Subscriptions`, `AddSubscription`, `EditSubscription`, `RefreshSubscription` and `DeleteSubscription`.
+
+A **subscription** is an `https://` URL from a provider that returns a list of share links (base64 or plain text). The app fetches it from the physical uplink with DoH (decision 46), adds the usable servers, and keeps them up to date. It never activates a server and never changes which one is active; the user picks the active server as before.
+
+**Subscription object** (never has the URL, a path, a query or a token):
+
+```json
+{ "id": "0123456789abcdef", "name": "My provider", "host": "sub.example.com",
+  "addedAt": "2026-11-08T10:00:00Z", "state": "idle", "autoUpdate": true, "intervalHours": 24,
+  "lastAttemptAt": "2026-11-08T10:00:05Z", "lastSuccessAt": "2026-11-08T10:00:05Z",
+  "nextUpdateAt": "2026-11-09T09:12:00Z", "lastError": "",
+  "usage": { "upload": 0, "download": 1073741824, "total": 0, "expire": "0001-01-01T00:00:00Z" },
+  "counts": { "servers": 12, "skippedUnsupported": 2, "skippedInvalid": 0, "skippedDuplicate": 1,
+              "truncated": 0, "ignored": 3 } }
+```
+
+- `name`: what the user gave, else the provider's `profile-title` (cleaned, at most 60 characters), else `Subscription N`. A user-given name is never replaced by the provider's.
+- `host`: the URL's host name only (no port, path or query), returned in full like a server's `host` (decision 17); the UI hides it behind a reveal.
+- `state`: `idle` or `updating` (a fetch runs or is queued).
+- `intervalHours`: the effective interval (the provider's `profile-update-interval`, else 24, clamped to 1-168 with the default config).
+- Times are RFC3339 in UTC; the zero time `0001-01-01T00:00:00Z` means "never" (`lastAttemptAt`, `lastSuccessAt`) or "not scheduled" (`nextUpdateAt` with `autoUpdate` false), as `NextCheck` does.
+- `lastError`: `""` after a success, else one code (below). It stays set until the next successful refresh.
+- `usage`: `null` when the provider sent no `subscription-userinfo`; bytes; `total` 0 is unlimited; `expire` the zero time is no expiry.
+- `counts`: of the last successful refresh. `servers` usable and stored; `skippedUnsupported` links this version cannot use (Xray-only transports, unknown schemes, encrypted links); `skippedInvalid` malformed links and links that failed the sing-box dry run; `skippedDuplicate` the same server twice or already stored manually or by another subscription; `truncated` usable servers past 100; `ignored` provider directives (`happ://routing/*` and the like), never applied.
+
+| Method | Path | Request | Success | Errors |
+|---|---|---|---|---|
+| GET | `/subscriptions` | – | 200 `[Subscription]`, oldest first, `[]` when none | 401 403 405 503 |
+| POST | `/subscriptions` | `{ "url": string, "name"?: string, "autoUpdate"?: bool }` (`autoUpdate` defaults to `true`, decision 48; `name` 1-60 printable characters) | 202 Subscription, `state: "updating"` (the first fetch runs in the background, whatever `autoUpdate` says) | 400 `bad_request`, 413 `too_large` (body over 64 KiB), 415, 422 `invalid_input`, 422 `subscription_encrypted`, 409 `duplicate`, 409 `limit_reached` |
+| PATCH | `/subscriptions/{id}` | `{ "name"?: string, "autoUpdate"?: bool }` (at least one; `name` 1-60 printable characters, or `""` to go back to the provider's title, else `Subscription N`) | 200 Subscription | 400 `bad_request` (bad name, empty body, unknown field, both fields missing or `null`), 404 `not_found` |
+| POST | `/subscriptions/{id}/refresh` | none | 202 Subscription, `state: "updating"` | 404, 409 `busy` (already updating or queued) |
+| DELETE | `/subscriptions/{id}` | – | 200 `{ok:true}`; the subscription and all its servers are removed | 404, 409 `busy` (one of its servers is active while connected; or a connect or disconnect runs) |
+
+- **Asynchronous.** Add and refresh return at once; the result arrives as a `subscription` event (`idle` with `result`) and in `GET /subscriptions`. The client then refetches `GET /servers` too (no server event exists). The Rust client's 20 s request timeout (`ui/src-tauri/src/http.rs`) is never at risk.
+- **A failed fetch on add** keeps the subscription with `lastError` set and no servers; the user can refresh or remove it. Only a URL that fails the shape check is refused synchronously (422), and then nothing is stored.
+- **`lastError` codes**: `network` (DNS, connect, reset, timeout), `tls` (handshake, certificate), `http_status` (not 200, or a redirect that breaks the rules), `too_large` (body over 1 MiB), `blocked_address` (the host or a redirect points to a private, loopback, link-local or `198.18.0.0/15` address, decision 51), `encrypted` (a Happ-encrypted body), `format` (JSON, Clash YAML, HTML or undecodable), `empty` (no line at all), `no_usable` (lines, but no server this version can use). The set may grow; the UI shows unknown codes with a generic sentence.
+- **A failed refresh changes nothing** but `lastAttemptAt` and `lastError`: the servers, the tunnel file and the running sing-box stay as they are.
+- **Refresh and the active server.** An unchanged refresh restarts nothing. If the active server's settings changed, the app applies them like an activation: connected, sing-box restarts once through the reload path (30 s gap, rollback to the previous settings and `state.error` `connect_failed` with the existing sentence on failure); disconnected, only the tunnel file changes. If the active server is gone from the response it stays, marked `stale`, until the user switches; it is removed at the first refresh after it stops being active (decision 50).
+- **`DELETE /servers/{id}`** on a subscription's server is 409 `subscription_managed` (decision 49). Activation is unchanged for every server, stale ones included.
+- **`POST /servers` or `POST /servers/test` with a `happ://crypt*` link** is 422 `subscription_encrypted` (`test`: `ok:false`, `code: "subscription_encrypted"`), not a generic error.
+- **Scheduled refresh** (decision 48): on by default per subscription, can be turned off with `PATCH {autoUpdate:false}`. One fetch at a time across all subscriptions; ±10% jitter; failures back off from 1 h to 24 h; the first scheduled fetch after start waits 1-5 minutes. Timing is `subscriptions:` in `app.yaml` (`internal/pc/API.md`).
+- **Limits** (decision 47): 5 subscriptions, 100 servers each (more are dropped and counted in `truncated`), 1 MiB body, 2 KiB URL; the 20-server limit now counts manual servers only.
+- **Privacy.** The URL is never logged, returned, put in an event or in an error; request bodies of `POST /subscriptions` are not logged, and the request log shows `{id}` in the paths. Requests carry `User-Agent: obhod/<version>` and no device id (decision 45). Each fetch shows the provider the user's real address and the ISP the provider's name (decision 48; the UI says so when the subscription is added).
+- **Not in this feature:** `happ://crypt*` links and encrypted bodies, Happ's limited links (`installid`, `check.happ-proxy.com`), provider-pushed settings (routing, TUN, DNS, fragmentation, per-app proxy, User-Agent change), `new-url` / `new-domain` / `fallback-url`, JSON and Clash YAML subscriptions, a fetch through the tunnel, and editing a subscription's URL (remove and add it again).
+
+### Gateway testing (subscriptions, M6)
+
+Golden JSON in `testdata/` for every success and error body (following the `error_server_*` set: `subscription*`, `error_subscription_*`, `servers_subscription`, `error_server_subscription_*`, `server_test_subscription_encrypted`) and for the three shapes of the `subscription` event; a planted marker in the URL absent from every response, event and gateway log line, also when the engine's errors quote the URL (`subscriptions_test.go`); auth, Host, method and size rules on each route (a URL over 2 KiB is 422, exactly 2 KiB reaches the engine); `subscription_managed` on `DELETE /servers/{id}`; `subscription_encrypted` on all three inputs; 401/403 on every route (the shared path list). `TestFirstRunSubscriptionsAgainstTheRealApp` (`firstrun_test.go`) drives the endpoints against a real `pc.App` on a first start that is not run (so nothing is fetched): an empty store lists `[]`, add, duplicate, the URL checks, encrypted links, a busy refresh, edit and delete, with no URL in a response, an engine event, the gateway log or the CLI output.
+
+### Implementation notes (subscriptions)
+
+Choices the contract left open (none changes a decision):
+
+- Files: `subscriptions.go` (handlers, payloads, error mapping); the routes are in `server.go`. The fake engine's subscription side is `fake_subscriptions_test.go`; it mirrors the URL, duplicate, limit, busy and delete rules of `pc`.
+- `POST /subscriptions` without a `url`, or with only spaces, is 400 `bad_request` (like a missing `input` in `POST /servers`). The gateway checks the 2 KiB limit on the URL without surrounding spaces (as `pc` trims it) before calling the engine; `pc` checks it again.
+- `PATCH` with a name the engine refuses is 400 `bad_request` with the gateway's sentence (the contract's code for a bad name), never the engine's text.
+- The request log shows `/subscriptions/{id}` and `/subscriptions/{id}/refresh`; under `/servers/` and `/subscriptions/` a suffix that is not a known word is logged as `{suffix}`, so no typed path text reaches the log.
+- The sentence of each code is the engine's (`UserMessage`) where it gives one, else the gateway's default for the code; the error text itself is never used, since an engine error could quote the URL.
+
 ## Decisions
 
 Approved by the human on 2026-10-31: every question below is decided as recommended. Changing one later needs the human and an update here.
@@ -473,7 +539,7 @@ Approved by the human on 2026-10-31: every question below is decided as recommen
 
 Approved by the human on 2026-10-31 (milestone 4 contract): every open question of the server-management section is decided as recommended. The question text above is kept as history. Changing one later needs the human and an update here.
 
-12. **Inputs in v1.** Decided: share links plus raw sing-box outbound JSON, own Go parsers, standard library only, no new dependency. Subscription URLs later.
+12. **Inputs in v1.** Decided: share links plus raw sing-box outbound JSON, own Go parsers, standard library only, no new dependency. Subscription URLs later. **Reversed 2026-11-07 (approved with `docs/tasks/09-happ-subscriptions.md`, decisions 45-53):** subscription URLs are added (implemented 2026-11-08; "Subscriptions" above); still own parsers, standard library only, no new dependency.
 13. **First protocol set.** Decided: VLESS (including Reality), Trojan, Shadowsocks, Hysteria2, VMess; TUIC second.
 14. **Xray sidecar.** Decided: out of scope (L11 needs a new binary and a separate approval). Only the `engine` field is reserved.
 15. **Active servers.** Decided: one active server, no groups, no failover.
@@ -483,7 +549,7 @@ Approved by the human on 2026-10-31 (milestone 4 contract): every open question 
 19. **Activate / delete while connected.** Decided: activate reloads sing-box through the existing reload path (one restart, rollback on failure); deleting the active server while connected is 409 `busy`.
 20. **`POST /servers/test`.** Decided: offline only in v1 (parse plus the sing-box dry run); no `latencyMs`.
 21. **UI mode without a tunnel file.** Decided: `internal/pc` pre-flight no longer fails when the tunnel file is missing in UI mode; the app starts disconnected and `connect` answers `tunnel_missing`. This is an approved behaviour change of `internal/pc` (document it in `internal/pc/API.md`). **Superseded in part by decision 34 (2026-11-01):** `connect` no longer answers `tunnel_missing` when there is no server; it connects without a tunnel.
-22. **Limits.** Decided: 20 servers, input 32 KiB, name 60 characters.
+22. **Limits.** Decided: 20 servers, input 32 KiB, name 60 characters. **Changed 2026-11-07 by decision 47:** 20 **manual** servers; plus at most 5 subscriptions with at most 100 servers each, a 1 MiB subscription body and a 2 KiB subscription URL. Input and name limits are unchanged.
 23. **Raw JSON hardening.** Decided: `detour` and bind keys in raw JSON are rejected.
 24. **Read-only server calls are lock-free.** Decided 2026-10-31: `GET /servers` and `POST /servers/test` do not take the Connect/Disconnect/reload lock, so a list refresh never waits behind a connect of up to 45 s. Add, activate and delete do take it.
 25. **Oversized input.** Decided 2026-10-31: a link or JSON over 32 KiB (body still under the 64 KiB cap) answers 413 `too_large`.
@@ -527,13 +593,37 @@ Decided 2026-11-01 (stage 2 of 3) as the task for this stage specified; changing
 42. **Event privacy.** The `desync` event and `GET /desync` carry catalogue ids and counts only, never a site name or address.
 43. **Politeness.** At most 2 probes at once (hard cap), jitter, 6 presets, 3 minutes, stages capped at 8 s, no canary sites in the trial calibration; configured in `desync_auto`, with caps that `Validate` enforces.
 
+## Subscription decisions
+
+Approved by the human on 2026-11-07 with `docs/tasks/09-happ-subscriptions.md` (the plan's D1-D9, each as recommended; see its "M0 record" for how the approval was given and what the real sample has not confirmed yet). They reverse decision 12 ("Subscription URLs later") and change decision 22 (limits). Implemented 2026-11-08 (M5 and M6). Changing one later needs the human and an update here.
+
+45. **Client identity (D1).** Decided: requests send `User-Agent: obhod/<version>` and no device id (`X-Hwid`, `X-Device-*`). The app never impersonates Happ by default. If the human's provider turns out to gate on Happ's client, stop and ask.
+46. **Fetch route (D2).** Decided: the physical uplink and DoH only, connected or not (the checker's direct dialer and DoH resolver). No fallback through the tunnel in v1, so a provider blocked on the user's ISP cannot refresh while existing servers keep working. A tunnel fallback can follow as its own task.
+47. **Limits (D3).** Decided: keep 20 manual servers; add at most 5 subscriptions with at most 100 servers each, a 1 MiB body and a 2 KiB URL. Servers past 100 are dropped and counted. Replaces decision 22 for servers.
+48. **Automatic refresh (D4).** Decided: on by default, visible in the add dialog, can be turned off per subscription. The dialog tells the user that each refresh shows the provider their real address and the ISP the provider's name.
+49. **Removing one server of a subscription (D5).** Decided: not allowed, 409 `subscription_managed`; remove the whole subscription (otherwise it returns on the next refresh).
+50. **The active server disappears from the response (D6).** Decided: keep it, marked `stale`, until the user switches; remove it at the first refresh after it stops being active. A revoked server stays listed, but a refresh never breaks a working connection.
+51. **Allowed URLs (D7).** Decided: `https://` only, no credentials in the URL; private, loopback, link-local and `198.18.0.0/15` addresses are refused, also after redirects (at most 3, HTTPS only). A provider or panel on the user's LAN does not work.
+52. **New module and tool (D8).** Decided: `internal/pc/subfetch` as a child of `internal/pc` (keeps the network code testable alone), and `scripts/subinspect` (built in M0).
+53. **Xray sidecar (D9).** Decided: decide after M0's transport counts (the real sample has not been run yet); a separate task (lab plan L11) if needed. Until then XHTTP and mKCP servers are skipped and counted in `skippedUnsupported`.
+
 ## Known limits (v1, fixed 2026-10-31)
 
 Deliberate limits of milestone 4. Lifting one is a new decision.
 
 - **Hostname servers while connected.** On activation the resolved addresses are forgotten and re-resolved at the next connect. Until then a desync plan is refused and the engine keeps its state. An IP-literal server updates the exclude list at once. Prefer an IP in the server.
 - **Hysteria2 `pinSHA256`** is rejected as `invalid_input` (it cannot be applied).
-- **Not supported:** Xray-only transports (xhttp, splithttp, mKCP) and the quic transport (`unsupported_protocol`); subscription URLs; the optional `proxy` outbound; groups, failover and auto-select; a real reachability or latency test (`test` is offline).
+- **Not supported:** Xray-only transports (xhttp, splithttp, mKCP) and the quic transport (`unsupported_protocol`); subscription URLs (since 2026-11-08: "Subscriptions", decisions 45-53); the optional `proxy` outbound; groups, failover and auto-select; a real reachability or latency test (`test` is offline).
+- **Happ limitations (2026-11-08, decisions 45-53; "Subscriptions").** The app reads the plain share-link subscriptions that Happ also reads, and nothing else Happ offers:
+  - `happ://crypt*` links and encrypted bodies (`?key=`, the `encrypt-tag` header) are refused with a fixed sentence asking for the plain URL (`subscription_encrypted` on add, `lastError` `encrypted` on refresh). The app does not extract Happ's keys and never calls `crypto.happ.su`.
+  - Limited links (`installid`, `check.happ-proxy.com`) are never resolved: the app does not contact that service.
+  - Settings pushed by a provider (`routing`, `happ://routing/*`, `tun-*`, `per-app-proxy-*`, `fragmentation-*`, DNS, `change-user-agent`) are ignored and counted (`counts.ignored`). A provider cannot change local routing.
+  - `new-url`, `new-domain` and `fallback-url` are ignored, so a response cannot repoint future fetches.
+  - JSON subscriptions and Clash YAML are a `format` error. XHTTP and mKCP servers are skipped and counted (`skippedUnsupported`).
+  - **No tunnel fallback (D2).** A fetch leaves from the physical uplink only, connected or not. A provider that is blocked on the user's own ISP cannot be refreshed; the servers already stored keep working.
+  - **A refresh right after a network switch can fail once.** After an uplink change while connected, the first refresh can end with `network` once the fetch times out (`subscriptions.fetch_timeout`, 30 s by default), because the cached uplink binding is trusted for 2 s (`lazyDirect`, as before). The servers are kept and the next refresh succeeds.
+  - **The memory of rejected active-server settings is in memory only.** After a failed reload of an updated active server, later refreshes with the same settings skip the update; the memory is cleared by changed settings, a new activation or an app restart (the first refresh after a restart tries once more).
+  - `counts.servers` includes a `stale` server.
 - **Numbers:** 20 servers, input 32 KiB, name 60 characters, body 64 KiB, 4 event streams.
 - **Desync search (2026-11-01):** never run against a real `winws2`/`nfqws2` (the rules forbid it); the settle time, the restart of the engine with a new hostlist, and the claim that a probe through a working preset returns `OK` are untested. A site on the desync route is probed by the checker through the engine too, so its hysteresis can move it to `direct` and back (checker `DESIGN.md`).
 - **Not verified when this was written:** the Linux file-mode (0600/0700) test and Linux nft/ip-rule paths with a server change (never run on Linux), `-race` (no cgo on the dev machine), `sing-box check` with a Linux binary, an end-to-end `splitter --ui` run with a real UI, and Windows ACL inheritance of `Paths.Secrets/servers`.

@@ -31,6 +31,7 @@ Checker keys are lowercase Go field names, not chosen names.
 - [ ] Decision: rename anything?
 
 ## Other open items (known before the review)
+- [ ] D1-D7 of `docs/tasks/10-tcp-freeze-and-tunnel-transports.md` (per-AS TCP freeze, QUIC policy, failover, more transports).
 - [ ] M12: control API placement.
 - [ ] G13: hostlist re-read behaviour of nfqws2/winws2 (unverified).
 - [ ] `--fwmark` flag of nfqws2 (unverified).
